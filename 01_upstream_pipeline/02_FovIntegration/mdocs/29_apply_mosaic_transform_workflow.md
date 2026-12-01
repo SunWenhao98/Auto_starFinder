@@ -59,6 +59,8 @@ backend-specific output prefix
 
 `generator_upstream_pipeline.py` 通过 `run_apply_mosaic_transform` 启用第 29 步。它将 `transform_apply_channel_manifest` 原样传给 wrapper 的 `--channel_manifest`。可以传工作批次下的绝对路径，也可以传相对于当前样本 `02_registration<suffix>/` 的路径。独立提交时应事先准备 `logs029_mosaic_registration` 日志目录。
 
+方法级结果目录可配置 `transform_apply_registered_output_workdir = 23_stitch_reg_Fiji/stitching_results/registered/IF`。它以当前样本的注册目录为起点，保存最终配准的 DAPI、其他通道和已有切片 TIFF。`transform_apply_output_workdir` 仍是 application JSON、预览和 QC 所在目录。省略新参数时两组文件沿用同一目录。
+
 方案 B 先用 DAPI 求本轮跨 FOV 精配坐标，再按该坐标为同轮各通道出图，最后用第 25/26 步的 DAPI 全图变换做轮间重采样。IF 和 seqE 分别使用自己的 moving DAPI、transform JSON 与通道清单；两份变换的 `fixed_path` 都指向选定的同一参考轮 DAPI。
 
 **Fiji 的 moving DAPI 必须与信号采用同一融合网格。** 第 15 步负责求精配坐标，其默认 subpixel=true 导出的 DAPI 可比第 16 步 subpixel=false 的信号图在 XY 各多 1 像素。即使来自同一精配坐标，也不能直接把这份 15 DAPI 当作 16 信号的变换估计输入。已有 16 信号图时，可用 `16 --channel_mode DAPI` 仅补渲染 DAPI，`output_prefix` 设为对应轮次的 `IF` 或 `seqE`，其余输入坐标、通道前缀、FOV 与融合参数沿用同轮信号。通过配置调用时使用 `fiji_stitch_mosaic_channel_mode = DAPI`，无需 generator 额外转发 `channel_names`。
@@ -71,10 +73,11 @@ Ashlar 22/24 不涉及上述 Fiji Fusion 的 true/false 差异，无需这一专
 
 ```json
 {
-  "CA9": "B_IF/stitching_results/stitched_561-CA9_2d.ome.tif",
-  "CD144": "B_IF/stitching_results/stitched_488-CD144_2d.ome.tif",
-  "CD31": "B_IF/stitching_results/stitched_647-CD31_2d.ome.tif",
-  "CA9_z020": "B_IF/stitching_results/stitched_561-CA9_z020_2d.ome.tif"
+  "561-CA9": "23_stitch_reg_Fiji/stitching_results/IF/GBM001_IF_561-CA9_2d_Fiji.ome.tif",
+  "488-CD144": "23_stitch_reg_Fiji/stitching_results/IF/GBM001_IF_488-CD144_2d_Fiji.ome.tif",
+  "647-CD31": "23_stitch_reg_Fiji/stitching_results/IF/GBM001_IF_647-CD31_2d_Fiji.ome.tif",
+  "DAPI_z023": "23_stitch_reg_Fiji/stitching_results/IF/GBM001_IF_DAPI_z023_2d_Fiji.ome.tif",
+  "561-CA9_z023": "23_stitch_reg_Fiji/stitching_results/IF/GBM001_IF_561-CA9_z023_2d_Fiji.ome.tif"
 }
 ```
 
@@ -128,6 +131,7 @@ wrapper 使用样本目录和注册分支定位输入与输出。
 | `--script_dir` | 必传 | 定位 p29 runner |
 | `--conda_sh` | 必传 | 定位 conda 初始化脚本，激活 `ashlar` 环境 |
 | `--channel_manifest` | 空 | 可选同轮通道或切片清单 |
+| `--registered_output_workdir` | `--output_workdir` | 相对于注册根的最终配准 TIFF 目录 |
 | `--tile_size_px` | `1024` | tiled output 的边长 |
 | `--interpolation_order` | `1` | `0` nearest，`1` linear |
 | `--preview_downsample` | `16` | QC preview 下采样 |
@@ -155,7 +159,7 @@ wrapper 使用样本目录和注册分支定位输入与输出。
 
 ```bash
 SCRIPT="${SCRIPT_DIR}/p29_apply_mosaic_transform.py"
-REGISTERED_MOSAIC="${OUTPUT_PREFIX}.registered_moving.ome.tif"
+REGISTERED_MOSAIC="${REG_ROOT}/${REGISTERED_OUTPUT_WORKDIR:-$OUTPUT_WORKDIR}/${OUTPUT_LABEL}.registered_moving.ome.tif"
 APPLICATION_JSON="${OUTPUT_PREFIX}.application.json"
 PREVIEW_TIF="${OUTPUT_PREFIX}.registered_moving.preview.tif"
 QC_PNG="${OUTPUT_PREFIX}.registration_qc.png"
@@ -468,7 +472,7 @@ P.registration_qc.pdf
 
 25/26 内部调用时，这五个文件会分别带 `.python` 或 `.matlab` backend 前缀；这是调用方传入 prefix 的结果，不是 p29 runner 自己推断 backend 后追加的结果。
 
-提供 `--channel_manifest` 时，每个额外输出为 `P.registered_moving.<label>.ome.tif`。它们与参考 DAPI 共用画布，移出参考画布的像素会裁掉，采样范围以外填 0。原 moving mosaics 保留其完整视野。application JSON 中的 `output.channels` 给出实际结果路径，preview/QC 仍展示 DAPI 配准。
+提供 `--channel_manifest` 时，每个额外输出为 `P.registered_moving.<label>.ome.tif`。它们与参考 DAPI 共用画布，移出参考画布的像素会裁掉，采样范围以外填 0。原 moving mosaics 保留其完整视野。application JSON 中的 `output.channels` 给出实际结果路径。设置 `--registered_output_workdir` 时，DAPI、其他通道和切片的 TIFF 同目录输出，preview/QC 仍展示 DAPI 配准。
 
 ### 主要失败点
 

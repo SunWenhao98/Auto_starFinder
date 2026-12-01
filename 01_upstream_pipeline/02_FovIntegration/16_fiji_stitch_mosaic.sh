@@ -20,6 +20,7 @@ Options:
   --channel_names LIST
   --channel_dir_prefix PREFIX
   --output_prefix PREFIX
+  --stitch_result_workdir PATH  Write final TIFFs directly to this registration-relative path.
   --fusion_method NAME
   --image_output NAME
   --save_format FORMAT
@@ -52,6 +53,7 @@ REG_DIR_SUFFIX=""
 SCRIPT_DIR=""
 FIJI_DIR=""
 STITCHING_WORKDIR=""
+STITCH_RESULT_WORKDIR=""
 INPUT_CONFIG=""
 CHANNEL_MODE=""
 CHANNEL_NAMES=""    # Optional direct-shell override
@@ -72,6 +74,7 @@ while [[ $# -gt 0 ]]; do
         --script_dir) SCRIPT_DIR="$2"; shift 2 ;;
         --fiji_dir) FIJI_DIR="$2"; shift 2 ;;
         --stitching_workdir) STITCHING_WORKDIR="$2"; shift 2 ;;
+        --stitch_result_workdir) STITCH_RESULT_WORKDIR="$2"; shift 2 ;;
         --input_config) INPUT_CONFIG="$2"; shift 2 ;;
         --channel_mode) CHANNEL_MODE="$2"; shift 2 ;;
         --channel_names) CHANNEL_NAMES="$2"; shift 2 ;;
@@ -132,12 +135,17 @@ REGISTRATION_FOLDER="02_registration${REG_DIR_SUFFIX}"
 REG_ROOT="${PROJECT_ROOT}/${PROJECT_NAME}/${REGISTRATION_FOLDER}"
 WORK_DIR="${REG_ROOT}/${STITCHING_WORKDIR}"
 INPUT_CONFIG_FILE="${WORK_DIR}/${INPUT_CONFIG}"
-STITCHED_DIR="${WORK_DIR}/stitched${REG_DIR_SUFFIX}"
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+    OUTPUT_PREFIX="${PROJECT_NAME}_${OUTPUT_PREFIX}"
+else
+    STITCHED_DIR="${WORK_DIR}/stitched${REG_DIR_SUFFIX}"
+fi
 print_slurm_info
 echo "[PARAM] PROJECT_ROOT=${PROJECT_ROOT}"
 echo "[PARAM] PROJECT_NAME=${PROJECT_NAME}"
 echo "[PARAM] REG_DIR_SUFFIX=${REG_DIR_SUFFIX}"
 echo "[PARAM] STITCHING_WORKDIR=${STITCHING_WORKDIR}"
+echo "[PARAM] STITCH_RESULT_WORKDIR=${STITCH_RESULT_WORKDIR}"
 echo "[PARAM] WORK_DIR=${WORK_DIR}"
 echo "[PARAM] INPUT_CONFIG=${INPUT_CONFIG}"
 echo "[PARAM] CHANNEL_MODE=${CHANNEL_MODE}"
@@ -181,6 +189,9 @@ for CHANNEL_NAME in "${CHANNEL_ARRAY[@]}"; do
     CHANNEL_LAYOUT_FILE="${INPUT_DIR}/${LAYOUT_FILE}"
     OUTPUT_NAME="${OUTPUT_PREFIX}_${CHANNEL_NAME}"
     OUTPUT_DIRECTORY="$INPUT_DIR"
+    if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+        OUTPUT_DIRECTORY="${REG_ROOT}/${STITCH_RESULT_WORKDIR}"
+    fi
     case "$SAVE_FORMAT" in
         tiff) OUTPUT_EXTENSION=".tif" ;;
         ome_tiff) OUTPUT_EXTENSION=".ome.tif" ;;
@@ -188,10 +199,14 @@ for CHANNEL_NAME in "${CHANNEL_ARRAY[@]}"; do
         *) echo "Error: unsupported --save_format: $SAVE_FORMAT" >&2; exit 1 ;;
     esac
     EXPECTED_OUTPUT_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_2d_Fiji${OUTPUT_EXTENSION}"
-    STITCHED_OUTPUT_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
     if [[ -n "$MAIN_Z" ]]; then
         EXPECTED_MAIN_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_${MAIN_Z_LABEL}_2d_Fiji${OUTPUT_EXTENSION}"
-        STITCHED_MAIN_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_MAIN_FILE")"
+    fi
+    if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
+        STITCHED_OUTPUT_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
+        if [[ -n "$MAIN_Z" ]]; then
+            STITCHED_MAIN_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_MAIN_FILE")"
+        fi
     fi
     if [[ "$MOSAIC_XY_ONLY" == "true" ]]; then
         echo "[XY ONLY] ${INPUT_CONFIG_FILE} -> ${CHANNEL_LAYOUT_FILE}"
@@ -199,14 +214,33 @@ for CHANNEL_NAME in "${CHANNEL_ARRAY[@]}"; do
         echo "[COPY] ${INPUT_CONFIG_FILE} -> ${CHANNEL_LAYOUT_FILE}"
     fi
     echo "[COMMAND] ${FIJI_EXECUTABLE} --headless --console ${BSH_FILE}"
+    echo "[PATH] OUTPUT_DIRECTORY=${OUTPUT_DIRECTORY}"
     echo "[OUTPUT] ${EXPECTED_OUTPUT_FILE}"
-    echo "[OUTPUT] ${STITCHED_OUTPUT_FILE}"
     if [[ -n "$MAIN_Z" ]]; then
         echo "[OUTPUT] $EXPECTED_MAIN_FILE"
-        echo "[OUTPUT] $STITCHED_MAIN_FILE"
+    fi
+    if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
+        echo "[OUTPUT] ${STITCHED_OUTPUT_FILE}"
+        if [[ -n "$MAIN_Z" ]]; then
+            echo "[OUTPUT] $STITCHED_MAIN_FILE"
+        fi
     fi
     if [[ "$DRY_RUN" == "true" ]]; then
         continue
+    fi
+    if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+        # The result directory may already hold the initial mosaic or other channels.
+        output_files=("$EXPECTED_OUTPUT_FILE")
+        if [[ -n "$MAIN_Z" ]]; then
+            output_files+=("$EXPECTED_MAIN_FILE")
+        fi
+        for path in "${output_files[@]}"; do
+            if [[ -e "$path" || -L "$path" ]]; then
+                echo "Error: Fiji output already exists: $path" >&2
+                exit 1
+            fi
+        done
+        mkdir -p "$OUTPUT_DIRECTORY"
     fi
     if [[ "$MOSAIC_XY_ONLY" == "true" ]]; then
         # Match Fiji's tile rows and preserve the original coordinate text around Z.
@@ -219,14 +253,16 @@ for CHANNEL_NAME in "${CHANNEL_ARRAY[@]}"; do
     "$FIJI_EXECUTABLE" --headless --console "$BSH_FILE"
     [[ -s "$EXPECTED_OUTPUT_FILE" ]] || { echo "Error: Fiji output missing: $EXPECTED_OUTPUT_FILE" >&2; exit 1; }
     [[ -z "$MAIN_Z" || -s "$EXPECTED_MAIN_FILE" ]] || { echo "Error: Fiji main output missing: $EXPECTED_MAIN_FILE" >&2; exit 1; }
-    mkdir -p "$STITCHED_DIR"
-    cp -f -- "$EXPECTED_OUTPUT_FILE" "$STITCHED_OUTPUT_FILE"
-    [[ -s "$STITCHED_OUTPUT_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_OUTPUT_FILE" >&2; exit 1; }
-    echo "[COPY] ${EXPECTED_OUTPUT_FILE} -> ${STITCHED_OUTPUT_FILE}"
-    if [[ -n "$MAIN_Z" ]]; then
-        cp -f -- "$EXPECTED_MAIN_FILE" "$STITCHED_MAIN_FILE"
-        [[ -s "$STITCHED_MAIN_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_MAIN_FILE" >&2; exit 1; }
-        echo "[COPY] ${EXPECTED_MAIN_FILE} -> ${STITCHED_MAIN_FILE}"
+    if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
+        mkdir -p "$STITCHED_DIR"
+        cp -f -- "$EXPECTED_OUTPUT_FILE" "$STITCHED_OUTPUT_FILE"
+        [[ -s "$STITCHED_OUTPUT_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_OUTPUT_FILE" >&2; exit 1; }
+        echo "[COPY] ${EXPECTED_OUTPUT_FILE} -> ${STITCHED_OUTPUT_FILE}"
+        if [[ -n "$MAIN_Z" ]]; then
+            cp -f -- "$EXPECTED_MAIN_FILE" "$STITCHED_MAIN_FILE"
+            [[ -s "$STITCHED_MAIN_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_MAIN_FILE" >&2; exit 1; }
+            echo "[COPY] ${EXPECTED_MAIN_FILE} -> ${STITCHED_MAIN_FILE}"
+        fi
     fi
 done
 if [[ "$DRY_RUN" == "true" ]]; then

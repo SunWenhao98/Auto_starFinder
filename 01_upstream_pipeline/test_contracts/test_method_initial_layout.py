@@ -123,11 +123,13 @@ def test_one_method_initial_source_and_real_consumers(layout_inputs):
         with summary.open() as handle:
             rows = list(csv.DictReader(handle))
         assert [int(row["real_id"]) for row in rows] == [1, 2]
-        assert [float(row["center_x_px"]) for row in rows] == pytest.approx([8, 18])
-        assert [float(row["center_y_px"]) for row in rows] == pytest.approx([8, 28])
+        for column in ("center_x", "center_x_px"):
+            assert [float(row[column]) for row in rows] == pytest.approx([8, 18])
+        for column in ("center_y", "center_y_px"):
+            assert [float(row[column]) for row in rows] == pytest.approx([8, 28])
         assert json.loads((work / "fiji_fusion_preflight.json").read_text())["fiji_fusion_safe"]
         assert (work / "tile_layout_leica.png").is_file()
-        assert (work / "tile_centers_distribution_leica.png").is_file()
+        assert not (work / "tile_centers_distribution_leica.png").exists()
         for role in ("ref", "IF", "seqE"):
             for source in (initial, summary):
                 link = work / role / source.name

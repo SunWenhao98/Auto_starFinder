@@ -14,7 +14,8 @@ print_usage() {
 Usage: 22_ashlar_stitch_initial.sh --project_root PATH --project_name NAME --reg_dir_suffix NAME --stitching_workdir NAME --source_channel_dir DIR --input_config NAME --output_config NAME [options]
 
 Options:
-  --stitch_result_dirname NAME
+  --stitch_result_dirname NAME   Result directory relative to the round directory
+  --stitch_result_workdir PATH  Result directory relative to the sample registration root, taking precedence
   --output_prefix PREFIX
   --make_3d BOOL
   --rotate90 BOOL
@@ -59,6 +60,7 @@ SOURCE_CHANNEL_DIR=""
 INPUT_CONFIG=""
 OUTPUT_CONFIG=""
 STITCH_RESULT_DIRNAME="stitching_results"
+STITCH_RESULT_WORKDIR=""
 OUTPUT_PREFIX="stitched_ref_ashlar"
 MAKE_3D="false"
 ROTATE90="false"
@@ -82,6 +84,7 @@ while [[ $# -gt 0 ]]; do
         --input_config) INPUT_CONFIG="$2"; shift 2 ;;
         --output_config) OUTPUT_CONFIG="$2"; shift 2 ;;
         --stitch_result_dirname) STITCH_RESULT_DIRNAME="$2"; shift 2 ;;
+        --stitch_result_workdir) STITCH_RESULT_WORKDIR="$2"; shift 2 ;;
         --output_prefix) OUTPUT_PREFIX="$2"; shift 2 ;;
         --make_3d) MAKE_3D="$2"; shift 2 ;;
         --rotate90) ROTATE90="$2"; shift 2 ;;
@@ -129,7 +132,11 @@ WORK_DIR="${REG_ROOT}/${STITCHING_WORKDIR}"
 INPUT_DIR="${WORK_DIR}/${SOURCE_CHANNEL_DIR}"
 INPUT_CONFIG_FILE="${WORK_DIR}/${INPUT_CONFIG}"
 OUTPUT_CONFIG_FILE="${WORK_DIR}/${OUTPUT_CONFIG}"
-OUTPUT_IMAGE_PREFIX="${WORK_DIR}/${STITCH_RESULT_DIRNAME}/${OUTPUT_PREFIX}"
+STITCH_RESULT_DIR="${WORK_DIR}/${STITCH_RESULT_DIRNAME}"
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+    STITCH_RESULT_DIR="${REG_ROOT}/${STITCH_RESULT_WORKDIR}"
+fi
+OUTPUT_IMAGE_PREFIX="${STITCH_RESULT_DIR}/${OUTPUT_PREFIX}"
 OUTPUT_2D_FILE="${OUTPUT_IMAGE_PREFIX}_2d.ome.tif"
 
 print_slurm_info
@@ -140,6 +147,7 @@ echo "[PARAM] SOURCE_CHANNEL_DIR=${SOURCE_CHANNEL_DIR}"
 echo "[PARAM] INPUT_CONFIG=${INPUT_CONFIG}"
 echo "[PARAM] OUTPUT_CONFIG=${OUTPUT_CONFIG}"
 echo "[PARAM] STITCH_RESULT_DIRNAME=${STITCH_RESULT_DIRNAME}"
+echo "[PARAM] STITCH_RESULT_WORKDIR=${STITCH_RESULT_WORKDIR}"
 echo "[PARAM] OUTPUT_PREFIX=${OUTPUT_PREFIX}"
 echo "[PARAM] MAKE_3D=${MAKE_3D}"
 echo "[PARAM] ROTATE90=${ROTATE90}"
@@ -184,6 +192,15 @@ echo "[PATH] PY_SCRIPT=${PY_SCRIPT}"
 for path in "$INPUT_DIR" "$INPUT_CONFIG_FILE" "$CONDA_SH" "$PY_SCRIPT"; do
     [[ -e "$path" ]] || { echo "Error: missing input: $path" >&2; exit 1; }
 done
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+    for output_path in "${OUTPUT_IMAGE_PREFIX}"_*.ome.tif; do
+        suffix="${output_path#"$OUTPUT_IMAGE_PREFIX"}"
+        if [[ "$suffix" =~ ^(_[23]d|_z[0-9]+_2d)\.ome\.tif$ && ( -e "$output_path" || -L "$output_path" ) ]]; then
+            echo "Error: Ashlar output already exists: $output_path" >&2
+            exit 1
+        fi
+    done
+fi
 source "$CONDA_SH"
 set +u
 conda activate ashlar

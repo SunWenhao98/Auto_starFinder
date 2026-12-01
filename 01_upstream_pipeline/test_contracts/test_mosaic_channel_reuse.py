@@ -137,8 +137,17 @@ class ApplyMosaicChannelReuse(unittest.TestCase):
     def wrapper_chain(self, path_mode):
         external_configs = path_mode == "absolute"
         output_dir = self.root / f"results_{path_mode}"
-        output_marker = output_dir / self.output_marker.name
-        output_slice = output_dir / self.output_slice.name
+        registered_dir = (
+            self.root / "24_stitch_reg_Ashlar/stitching_results/registered/IF"
+            if external_configs else output_dir
+        )
+        registered_args = (
+            ["--registered_output_workdir", registered_dir.relative_to(self.root)]
+            if external_configs else []
+        )
+        output_dapi = registered_dir / self.output_dapi.name
+        output_marker = registered_dir / self.output_marker.name
+        output_slice = registered_dir / self.output_slice.name
         channel_manifest = self.manifest_path
         if external_configs:
             config_dir = Path(self.tempdir.name) / "formal configs"
@@ -172,12 +181,25 @@ class ApplyMosaicChannelReuse(unittest.TestCase):
                 "--fixed_path", self.fixed_path.name, "--moving_path", self.moving_path.name,
                 "--channel_manifest", str(channel_manifest) if external_configs else channel_manifest.name,
                 "--output_workdir", output_dir.name, "--output_label", "sample",
+                *registered_args,
                 "--tile_size_px", "16", "--preview_downsample", "2",
                 "--overview_block_px", "32",
             ],
             env=environment, capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        np.testing.assert_array_equal(tifffile.imread(output_dapi), self.fixed)
+        application = json.loads((output_dir / self.output_application.name).read_text())["output"]
+        self.assertEqual(application["registered_mosaic"], str(output_dapi))
+        self.assertEqual(application["channels"]["CA9"]["registered_mosaic"], str(output_marker))
+        self.assertEqual(application["channels"]["CD31_z020"]["registered_mosaic"], str(output_slice))
+        self.assertEqual(
+            application["registered_preview_tif"], str(output_dir / "sample.registered_moving.preview.tif")
+        )
+        self.assertEqual(application["qc_png"], str(output_dir / "sample.registration_qc.png"))
+        self.assertEqual(application["qc_pdf"], str(output_dir / "sample.registration_qc.pdf"))
+        if external_configs:
+            self.assertFalse((output_dir / output_dapi.name).exists())
         display_manifest = (config_dir if external_configs else output_dir) / "display inputs.json"
         display_profile = (config_dir if external_configs else output_dir) / "display profile.json"
         display_manifest.write_text(json.dumps({

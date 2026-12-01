@@ -15,7 +15,8 @@ Usage: 24_ashlar_stitch_mosaic.sh --project_root PATH --project_name NAME --reg_
 
 Options:
   --channel_dir_prefix PREFIX
-  --stitch_result_dirname NAME
+  --stitch_result_dirname NAME   Result directory relative to the round directory
+  --stitch_result_workdir PATH  Result directory relative to the sample registration root, taking precedence
   --output_prefix PREFIX
   --output_format FORMAT
   --rotate_images BOOL
@@ -52,6 +53,7 @@ CHANNEL_MODE=""
 INPUT_CONFIG=""
 CHANNEL_DIR_PREFIX="raw-"
 STITCH_RESULT_DIRNAME="stitching_results"
+STITCH_RESULT_WORKDIR=""
 OUTPUT_PREFIX="stitched"
 OUTPUT_FORMAT="preserve"
 ROTATE_IMAGES="false"
@@ -71,6 +73,7 @@ while [[ $# -gt 0 ]]; do
         --input_config) INPUT_CONFIG="$2"; shift 2 ;;
         --channel_dir_prefix) CHANNEL_DIR_PREFIX="$2"; shift 2 ;;
         --stitch_result_dirname) STITCH_RESULT_DIRNAME="$2"; shift 2 ;;
+        --stitch_result_workdir) STITCH_RESULT_WORKDIR="$2"; shift 2 ;;
         --output_prefix) OUTPUT_PREFIX="$2"; shift 2 ;;
         --output_format) OUTPUT_FORMAT="$2"; shift 2 ;;
         --rotate_images) ROTATE_IMAGES="$2"; shift 2 ;;
@@ -122,6 +125,9 @@ REG_ROOT="${PROJECT_ROOT}/${PROJECT_NAME}/${REGISTRATION_FOLDER}"
 WORK_DIR="${REG_ROOT}/${STITCHING_WORKDIR}"
 INPUT_CONFIG_FILE="${WORK_DIR}/${INPUT_CONFIG}"
 STITCH_RESULT_DIR="${WORK_DIR}/${STITCH_RESULT_DIRNAME}"
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+    STITCH_RESULT_DIR="${REG_ROOT}/${STITCH_RESULT_WORKDIR}"
+fi
 print_slurm_info
 echo "[PARAM] PROJECT_ROOT=${PROJECT_ROOT}"
 echo "[PARAM] PROJECT_NAME=${PROJECT_NAME}"
@@ -131,6 +137,7 @@ echo "[PARAM] CHANNEL_NAMES=${CHANNEL_NAMES}"
 echo "[PARAM] INPUT_CONFIG=${INPUT_CONFIG}"
 echo "[PARAM] CHANNEL_DIR_PREFIX=${CHANNEL_DIR_PREFIX}"
 echo "[PARAM] STITCH_RESULT_DIRNAME=${STITCH_RESULT_DIRNAME}"
+echo "[PARAM] STITCH_RESULT_WORKDIR=${STITCH_RESULT_WORKDIR}"
 echo "[PARAM] OUTPUT_PREFIX=${OUTPUT_PREFIX}"
 echo "[PARAM] OUTPUT_FORMAT=${OUTPUT_FORMAT}"
 echo "[PARAM] ROTATE_IMAGES=${ROTATE_IMAGES}"
@@ -150,12 +157,25 @@ echo "[PATH] PY_SCRIPT=${PY_SCRIPT}"
 for path in "$INPUT_CONFIG_FILE" "$CONDA_SH" "$PY_SCRIPT"; do
     [[ -f "$path" ]] || { echo "Error: missing file: $path" >&2; exit 1; }
 done
+IFS=',' read -r -a CHANNEL_ARRAY <<< "$CHANNEL_NAMES"
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+    # Check every channel before the first runner writes into the shared round directory.
+    for channel in "${CHANNEL_ARRAY[@]}"; do
+        image_prefix="${STITCH_RESULT_DIR}/${OUTPUT_PREFIX}_${channel}"
+        for output_path in "${image_prefix}"_*.ome.tif; do
+            suffix="${output_path#"$image_prefix"}"
+            if [[ "$suffix" =~ ^(_[23]d|_z[0-9]+_2d)\.ome\.tif$ && ( -e "$output_path" || -L "$output_path" ) ]]; then
+                echo "Error: Ashlar output already exists: $output_path" >&2
+                exit 1
+            fi
+        done
+    done
+fi
 source "$CONDA_SH"
 set +u
 conda activate ashlar
 set -u
 
-IFS=',' read -r -a CHANNEL_ARRAY <<< "$CHANNEL_NAMES"
 for CHANNEL_NAME in "${CHANNEL_ARRAY[@]}"; do
     CHANNEL_NAME="${CHANNEL_NAME//[[:space:]]/}"
     [[ -n "$CHANNEL_NAME" ]] || continue

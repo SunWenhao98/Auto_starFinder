@@ -15,6 +15,7 @@ Usage: 15_fiji_stitch_initial.sh --project_root PATH --project_name NAME --reg_d
 
 Options:
   --output_name NAME
+  --stitch_result_workdir PATH  Write final TIFFs directly to this registration-relative path.
   --regression_threshold FLOAT
   --max_avg_displacement_threshold FLOAT
   --absolute_displacement_threshold FLOAT
@@ -56,6 +57,7 @@ REG_DIR_SUFFIX=""
 SCRIPT_DIR=""
 FIJI_DIR=""
 STITCHING_WORKDIR=""
+STITCH_RESULT_WORKDIR=""
 SOURCE_CHANNEL=""
 INPUT_CONFIG=""
 OUTPUT_CONFIG=""
@@ -80,6 +82,7 @@ while [[ $# -gt 0 ]]; do
         --script_dir) SCRIPT_DIR="$2"; shift 2 ;;
         --fiji_dir) FIJI_DIR="$2"; shift 2 ;;
         --stitching_workdir) STITCHING_WORKDIR="$2"; shift 2 ;;
+        --stitch_result_workdir) STITCH_RESULT_WORKDIR="$2"; shift 2 ;;
         --source_channel) SOURCE_CHANNEL="$2"; shift 2 ;;
         --input_config) INPUT_CONFIG="$2"; shift 2 ;;
         --output_config) OUTPUT_CONFIG="$2"; shift 2 ;;
@@ -141,7 +144,12 @@ CHANNEL_LAYOUT_FILE="${INPUT_DIR}/${LAYOUT_FILE}"
 CHANNEL_REGISTERED_CONFIG="${INPUT_DIR}/${LAYOUT_FILE%.txt}.registered.txt"
 OUTPUT_CONFIG_FILE="${WORK_DIR}/${OUTPUT_CONFIG}"
 OUTPUT_DIRECTORY="$INPUT_DIR"
-STITCHED_DIR="${WORK_DIR}/stitched${REG_DIR_SUFFIX}"
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+    OUTPUT_DIRECTORY="${REG_ROOT}/${STITCH_RESULT_WORKDIR}"
+    OUTPUT_NAME="${PROJECT_NAME}_${OUTPUT_NAME}"
+else
+    STITCHED_DIR="${WORK_DIR}/stitched${REG_DIR_SUFFIX}"
+fi
 if [[ -n "$MAIN_Z" ]]; then
     printf -v MAIN_Z_LABEL 'z%03d' "${MAIN_Z#"${MAIN_Z%%[!0]*}"}"
 fi
@@ -152,10 +160,14 @@ case "$SAVE_FORMAT" in
     *) echo "Error: unsupported --save_format: $SAVE_FORMAT" >&2; exit 1 ;;
 esac
 EXPECTED_OUTPUT_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_2d_Fiji${OUTPUT_EXTENSION}"
-STITCHED_OUTPUT_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
 if [[ -n "$MAIN_Z" ]]; then
     EXPECTED_MAIN_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_${MAIN_Z_LABEL}_2d_Fiji${OUTPUT_EXTENSION}"
-    STITCHED_MAIN_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_MAIN_FILE")"
+fi
+if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
+    STITCHED_OUTPUT_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
+    if [[ -n "$MAIN_Z" ]]; then
+        STITCHED_MAIN_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_MAIN_FILE")"
+    fi
 fi
 
 print_slurm_info
@@ -163,6 +175,7 @@ echo "[PARAM] PROJECT_ROOT=${PROJECT_ROOT}"
 echo "[PARAM] PROJECT_NAME=${PROJECT_NAME}"
 echo "[PARAM] REG_DIR_SUFFIX=${REG_DIR_SUFFIX}"
 echo "[PARAM] STITCHING_WORKDIR=${STITCHING_WORKDIR}"
+echo "[PARAM] STITCH_RESULT_WORKDIR=${STITCH_RESULT_WORKDIR}"
 echo "[PARAM] WORK_DIR=${WORK_DIR}"
 echo "[PARAM] SOURCE_CHANNEL=${SOURCE_CHANNEL}"
 echo "[PARAM] INPUT_CONFIG=${INPUT_CONFIG}"
@@ -187,11 +200,16 @@ BSH_FILE="${SCRIPT_DIR}/fiji_grid_collection_stitch.bsh"
 echo "[PATH] INPUT_DIR=${INPUT_DIR}"
 echo "[PATH] INPUT_CONFIG_FILE=${INPUT_CONFIG_FILE}"
 echo "[PATH] OUTPUT_CONFIG_FILE=${OUTPUT_CONFIG_FILE}"
+echo "[PATH] OUTPUT_DIRECTORY=${OUTPUT_DIRECTORY}"
 echo "[PATH] EXPECTED_OUTPUT_FILE=${EXPECTED_OUTPUT_FILE}"
-echo "[PATH] STITCHED_OUTPUT_FILE=${STITCHED_OUTPUT_FILE}"
 if [[ -n "$MAIN_Z" ]]; then
     echo "[PATH] EXPECTED_MAIN_FILE=$EXPECTED_MAIN_FILE"
-    echo "[PATH] STITCHED_MAIN_FILE=$STITCHED_MAIN_FILE"
+fi
+if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
+    echo "[PATH] STITCHED_OUTPUT_FILE=${STITCHED_OUTPUT_FILE}"
+    if [[ -n "$MAIN_Z" ]]; then
+        echo "[PATH] STITCHED_MAIN_FILE=$STITCHED_MAIN_FILE"
+    fi
 fi
 echo "[PATH] BSH_FILE=${BSH_FILE}"
 echo "[PATH] FIJI_DIR=${FIJI_DIR}"
@@ -208,6 +226,21 @@ fi
 [[ -d "$FIJI_DIR" ]] || { echo "Error: Fiji directory not found: $FIJI_DIR" >&2; exit 1; }
 [[ -x "$FIJI_EXECUTABLE" ]] || { echo "Error: Fiji executable not found or not executable: $FIJI_EXECUTABLE" >&2; exit 1; }
 
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
+    # The result directory may already hold other rounds or channels.
+    output_files=("$EXPECTED_OUTPUT_FILE")
+    if [[ -n "$MAIN_Z" ]]; then
+        output_files+=("$EXPECTED_MAIN_FILE")
+    fi
+    for path in "${output_files[@]}"; do
+        if [[ -e "$path" || -L "$path" ]]; then
+            echo "Error: Fiji output already exists: $path" >&2
+            exit 1
+        fi
+    done
+    mkdir -p "$OUTPUT_DIRECTORY"
+fi
+
 cp "$INPUT_CONFIG_FILE" "$CHANNEL_LAYOUT_FILE"
 export INPUT_DIR OUTPUT_NAME STITCH_PATTERN
 export LAYOUT_FILE
@@ -221,12 +254,14 @@ export SUBPIXEL_ACCURACY COMPUTATION_PARAMETERS IMAGE_OUTPUT OUTPUT_DIRECTORY SA
 [[ -s "$CHANNEL_REGISTERED_CONFIG" ]] || { echo "Error: registered config missing or empty: $CHANNEL_REGISTERED_CONFIG" >&2; exit 1; }
 cp "$CHANNEL_REGISTERED_CONFIG" "$OUTPUT_CONFIG_FILE"
 [[ -s "$OUTPUT_CONFIG_FILE" ]] || { echo "Error: copied config missing or empty: $OUTPUT_CONFIG_FILE" >&2; exit 1; }
-mkdir -p "$STITCHED_DIR"
-cp -f -- "$EXPECTED_OUTPUT_FILE" "$STITCHED_OUTPUT_FILE"
-[[ -s "$STITCHED_OUTPUT_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_OUTPUT_FILE" >&2; exit 1; }
-echo "[COPY] ${EXPECTED_OUTPUT_FILE} -> ${STITCHED_OUTPUT_FILE}"
-if [[ -n "$MAIN_Z" ]]; then
-    cp -f -- "$EXPECTED_MAIN_FILE" "$STITCHED_MAIN_FILE"
-    [[ -s "$STITCHED_MAIN_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_MAIN_FILE" >&2; exit 1; }
-    echo "[COPY] ${EXPECTED_MAIN_FILE} -> ${STITCHED_MAIN_FILE}"
+if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
+    mkdir -p "$STITCHED_DIR"
+    cp -f -- "$EXPECTED_OUTPUT_FILE" "$STITCHED_OUTPUT_FILE"
+    [[ -s "$STITCHED_OUTPUT_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_OUTPUT_FILE" >&2; exit 1; }
+    echo "[COPY] ${EXPECTED_OUTPUT_FILE} -> ${STITCHED_OUTPUT_FILE}"
+    if [[ -n "$MAIN_Z" ]]; then
+        cp -f -- "$EXPECTED_MAIN_FILE" "$STITCHED_MAIN_FILE"
+        [[ -s "$STITCHED_MAIN_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_MAIN_FILE" >&2; exit 1; }
+        echo "[COPY] ${EXPECTED_MAIN_FILE} -> ${STITCHED_MAIN_FILE}"
+    fi
 fi

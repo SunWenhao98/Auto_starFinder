@@ -277,7 +277,10 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
-        optional_args=(("fiji_stitch_initial_main_z", "--main_z"),),
+        optional_args=(
+            ("fiji_stitch_initial_main_z", "--main_z"),
+            ("fiji_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),
+        ),
     ),
     "ashlar_stitch_initial": StepSpec(
         "run_ashlar_stitch_initial", "script_ashlar_stitch_initial",
@@ -301,6 +304,7 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
+        optional_args=(("ashlar_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),),
     ),
     "prepare_moveimages": StepSpec(
         "run_prepare_moveimages", "script_prepare_moveimages", "prepare_moveimages",
@@ -332,6 +336,7 @@ STEP_SPECS = {
         optional_args=(
             ("fiji_stitch_mosaic_main_z", "--main_z"),
             ("fiji_stitch_mosaic_xy_only", "--mosaic_xy_only"),
+            ("fiji_stitch_mosaic_stitch_result_workdir", "--stitch_result_workdir"),
         ),
     ),
     "ashlar_stitch_mosaic": StepSpec(
@@ -352,6 +357,7 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
+        optional_args=(("ashlar_stitch_mosaic_stitch_result_workdir", "--stitch_result_workdir"),),
     ),
     "pyreg": StepSpec(
         "run_mosaic_registration_python", "script_register_mosaic_python", "mosaic_reg_python",
@@ -433,7 +439,10 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
-        optional_args=(("transform_apply_channel_manifest", "--channel_manifest"),),
+        optional_args=(
+            ("transform_apply_channel_manifest", "--channel_manifest"),
+            ("transform_apply_registered_output_workdir", "--registered_output_workdir"),
+        ),
     ),
     # 3x: joint ref / IF / optional seqE (MST/LSQ and shared canvas)
     "ashlar_mst_stitch": StepSpec(

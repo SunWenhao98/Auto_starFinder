@@ -15,6 +15,7 @@ Usage: 29_apply_mosaic_transform.sh --project_root PATH --project_name NAME --re
 
 Options:
   --channel_manifest FILE (absolute path or relative to the registration directory)
+  --registered_output_workdir DIR (relative to the registration directory; defaults to --output_workdir)
   --tile_size_px INT
   --interpolation_order INT
   --preview_downsample INT
@@ -52,6 +53,7 @@ FIXED_PATH=""
 MOVING_PATH=""
 CHANNEL_MANIFEST=""
 OUTPUT_WORKDIR=""
+REGISTERED_OUTPUT_WORKDIR=""
 OUTPUT_LABEL=""
 TILE_SIZE_PX="1024"
 INTERPOLATION_ORDER="1"
@@ -73,6 +75,7 @@ while [[ $# -gt 0 ]]; do
         --moving_path) MOVING_PATH="$2"; shift 2 ;;
         --channel_manifest) CHANNEL_MANIFEST="$2"; shift 2 ;;
         --output_workdir) OUTPUT_WORKDIR="$2"; shift 2 ;;
+        --registered_output_workdir) REGISTERED_OUTPUT_WORKDIR="$2"; shift 2 ;;
         --output_label) OUTPUT_LABEL="$2"; shift 2 ;;
         --tile_size_px) TILE_SIZE_PX="$2"; shift 2 ;;
         --interpolation_order) INTERPOLATION_ORDER="$2"; shift 2 ;;
@@ -120,7 +123,7 @@ TRANSFORM_JSON_FILE="${REG_ROOT}/${TRANSFORM_JSON}"
 FIXED_MOSAIC="${REG_ROOT}/${FIXED_PATH}"
 MOVING_MOSAIC="${REG_ROOT}/${MOVING_PATH}"
 OUTPUT_PREFIX="${REG_ROOT}/${OUTPUT_WORKDIR}/${OUTPUT_LABEL}"
-REGISTERED_MOSAIC="${OUTPUT_PREFIX}.registered_moving.ome.tif"
+REGISTERED_MOSAIC="${REG_ROOT}/${REGISTERED_OUTPUT_WORKDIR:-$OUTPUT_WORKDIR}/${OUTPUT_LABEL}.registered_moving.ome.tif"
 APPLICATION_JSON="${OUTPUT_PREFIX}.application.json"
 PREVIEW_TIF="${OUTPUT_PREFIX}.registered_moving.preview.tif"
 QC_PNG="${OUTPUT_PREFIX}.registration_qc.png"
@@ -133,6 +136,7 @@ echo "[PARAM] FIXED_PATH=${FIXED_PATH}"
 echo "[PARAM] MOVING_PATH=${MOVING_PATH}"
 echo "[PARAM] CHANNEL_MANIFEST=${CHANNEL_MANIFEST}"
 echo "[PARAM] OUTPUT_WORKDIR=${OUTPUT_WORKDIR}"
+echo "[PARAM] REGISTERED_OUTPUT_WORKDIR=${REGISTERED_OUTPUT_WORKDIR}"
 echo "[PARAM] OUTPUT_LABEL=${OUTPUT_LABEL}"
 echo "[PARAM] TILE_SIZE_PX=${TILE_SIZE_PX}"
 echo "[PARAM] INTERPOLATION_ORDER=${INTERPOLATION_ORDER}"
@@ -174,6 +178,7 @@ echo "[PATH] TRANSFORM_JSON_FILE=${TRANSFORM_JSON_FILE}"
 echo "[PATH] FIXED_MOSAIC=${FIXED_MOSAIC}"
 echo "[PATH] MOVING_MOSAIC=${MOVING_MOSAIC}"
 echo "[PATH] OUTPUT_PREFIX=${OUTPUT_PREFIX}"
+echo "[PATH] REGISTERED_MOSAIC=${REGISTERED_MOSAIC}"
 echo "[PATH] SCRIPT_DIR=${SCRIPT_DIR}"
 echo "[PATH] CONDA_SH=${CONDA_SH}"
 printf '[COMMAND] '; printf '%q ' "${COMMAND[@]}"; printf '\n'
