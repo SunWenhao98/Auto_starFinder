@@ -1,7 +1,10 @@
 import ij.IJ;
 import ij.ImagePlus;
 import ij.WindowManager;
+import ij.io.FileSaver;
+import ij.plugin.ZProjector;
 import java.io.File;
+import java.util.Locale;
 import loci.plugins.LociExporter;
 import loci.plugins.out.Exporter;
 
@@ -20,6 +23,31 @@ String pair(String key, String value) {
     return key + "=" + value;
 }
 
+void saveFijiImage(ImagePlus image, String outputPath, String saveFormat, String scriptDir) {
+    if (saveFormat.equals("tiff")) {
+        if (!new FileSaver(image).saveAsTiff(outputPath)) {
+            throw new RuntimeException("TIFF export failed: " + outputPath);
+        }
+    } else {
+        long pixelCount = (long) image.getWidth() * (long) image.getHeight();
+        if (image.getBitDepth() == 16 && 2L * pixelCount > Integer.MAX_VALUE - 8L) {
+            source(scriptDir + "/write_tiled_short_projection.bsh");
+            writeTiledShortProjection(image, outputPath);
+        } else {
+            LociExporter plugin = new LociExporter();
+            plugin.arg = "outfile=[" + outputPath + "] windowless=true compression=Uncompressed saveRoi=false";
+            Exporter exporter = new Exporter(plugin, image);
+            exporter.run();
+        }
+    }
+
+    File outputFile = new File(outputPath);
+    if (!outputFile.isFile() || outputFile.length() == 0) {
+        throw new RuntimeException("Fiji image export failed: " + outputPath);
+    }
+    print("Saved 2D Fiji image: " + outputPath);
+}
+
 print("==============================================================");
 print("Starting fiji_grid_collection_stitch.bsh...");
 
@@ -29,6 +57,14 @@ String STITCH_PATTERN = requireEnvironment("STITCH_PATTERN");
 String OUTPUT_DIRECTORY = requireEnvironment("OUTPUT_DIRECTORY");
 String SAVE_FORMAT = requireEnvironment("SAVE_FORMAT");
 String SCRIPT_DIR = requireEnvironment("SCRIPT_DIR");
+String mainZValue = System.getenv("MAIN_Z");
+boolean exportMain = mainZValue != null && !mainZValue.isEmpty();
+int mainZ = exportMain ? Integer.parseInt(mainZValue) : 0;
+if (exportMain && (mainZ < 1 || !(STITCH_PATTERN.equals("Positions_from_file")
+        || STITCH_PATTERN.equals("Positions_from_file_mosaic")))) {
+    throw new IllegalArgumentException("MAIN_Z requires a positive Z index and a file-based Fiji stitching pattern.");
+}
+
 
 String args = pair("input_dir", INPUT_DIR) + ";" +
     pair("output_name", OUTPUT_NAME) + ";" +
@@ -74,6 +110,11 @@ if (STITCH_PATTERN.equals("Snake_row_Right_down")) {
     throw new RuntimeException("Unknown STITCH_PATTERN: " + STITCH_PATTERN);
 }
 
+if (exportMain) {
+    args = args + ";" + pair("return_stitching_parameters", "true");
+    print("Main Z layer: " + mainZ);
+}
+
 mpicbg.stitching.GlobalOptimization.ignoreZ = true;
 print("Set mpicbg.stitching.GlobalOptimization.ignoreZ = true");
 print("Arguments: " + args);
@@ -85,27 +126,44 @@ if (!macroFile.exists()) {
 }
 
 print("Running macro script: " + macroPath);
-IJ.runMacroFile(macroPath, args);
+String macroResult = IJ.runMacroFile(macroPath, args);
 print("Finished running macro script.");
 
-if (SAVE_FORMAT.equals("ome_tiff") || SAVE_FORMAT.equals("ome_bigtiff")) {
+boolean exportOme = SAVE_FORMAT.equals("ome_tiff") || SAVE_FORMAT.equals("ome_bigtiff");
+String extension = ".tif";
+if (SAVE_FORMAT.equals("ome_tiff")) extension = ".ome.tif";
+if (SAVE_FORMAT.equals("ome_bigtiff")) extension = ".ome.btf";
+String prefix = OUTPUT_DIRECTORY + "/" + OUTPUT_NAME;
+
+if (exportMain) {
+    if (macroResult == null || macroResult.equals("[aborted]")) {
+        throw new RuntimeException("The macro did not return the stitching parameters.");
+    }
+    // Run from the bridge so the fused stack survives the macro interpreter's cleanup.
+    IJ.run("Grid/Collection stitching", macroResult);
+    ImagePlus fused = WindowManager.getCurrentImage();
+    if (fused == null) {
+        throw new RuntimeException("Fiji did not return a fused stack.");
+    }
+    if (fused.getNChannels() != 1 || fused.getNFrames() != 1 || fused.getNSlices() < mainZ) {
+        throw new IllegalArgumentException("Expected a fused single-channel Z stack containing layer " + mainZ
+            + ", got C=" + fused.getNChannels() + ", Z=" + fused.getNSlices() + ", T=" + fused.getNFrames());
+    }
+
+    String mainLabel = String.format(Locale.ROOT, "_z%03d_2d_Fiji", new Object[] { Integer.valueOf(mainZ) });
+    // The processor references the existing slice pixels without copying the canvas.
+    ImagePlus main = new ImagePlus(OUTPUT_NAME + mainLabel, fused.getStack().getProcessor(mainZ));
+    main.setCalibration(fused.getCalibration());
+    saveFijiImage(main, prefix + mainLabel + extension, SAVE_FORMAT, SCRIPT_DIR);
+
+    ImagePlus projection = ZProjector.run(fused, "max");
+    saveFijiImage(projection, prefix + "_2d_Fiji" + extension, SAVE_FORMAT, SCRIPT_DIR);
+} else if (exportOme) {
     ImagePlus projection = WindowManager.getCurrentImage();
     if (projection == null) {
         throw new RuntimeException("No current 2D projection is available for OME export.");
     }
-
-    String extension = SAVE_FORMAT.equals("ome_tiff") ? ".ome.tif" : ".ome.btf";
-    String outputPath = OUTPUT_DIRECTORY + "/" + OUTPUT_NAME + "_2d_Fiji" + extension;
-    LociExporter plugin = new LociExporter();
-    plugin.arg = "outfile=[" + outputPath + "] windowless=true compression=Uncompressed saveRoi=false";
-    Exporter exporter = new Exporter(plugin, projection);
-    exporter.run();
-
-    File outputFile = new File(outputPath);
-    if (!outputFile.isFile() || outputFile.length() == 0) {
-        throw new RuntimeException("Bio-Formats export failed: " + outputPath);
-    }
-    print("Saved 2D OME projection: " + outputPath);
+    saveFijiImage(projection, prefix + "_2d_Fiji" + extension, SAVE_FORMAT, SCRIPT_DIR);
 }
 
 while (WindowManager.getImageCount() > 0) {

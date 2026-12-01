@@ -24,6 +24,7 @@ Options:
   --computation_parameters NAME
   --image_output NAME
   --save_format FORMAT
+  --main_z INDEX  Also export this 1-based Z slice from the fused stack.
   --script_dir PATH
   --fiji_dir PATH
   --dry_run BOOL
@@ -68,6 +69,7 @@ SUBPIXEL_ACCURACY="true"
 COMPUTATION_PARAMETERS="Save memory (but be slower)"
 IMAGE_OUTPUT="Fuse and display"
 SAVE_FORMAT="tiff"
+MAIN_Z=""
 DRY_RUN="false"
 
 while [[ $# -gt 0 ]]; do
@@ -91,6 +93,7 @@ while [[ $# -gt 0 ]]; do
         --computation_parameters) COMPUTATION_PARAMETERS="$2"; shift 2 ;;
         --image_output) IMAGE_OUTPUT="$2"; shift 2 ;;
         --save_format) SAVE_FORMAT="$2"; shift 2 ;;
+        --main_z) MAIN_Z="$2"; shift 2 ;;
         --dry_run) DRY_RUN="$2"; shift 2 ;;
         -h|--help) print_usage; exit 0 ;;
         *) echo "Error: unknown parameter: $1" >&2; print_usage >&2; exit 1 ;;
@@ -138,14 +141,22 @@ CHANNEL_LAYOUT_FILE="${INPUT_DIR}/${LAYOUT_FILE}"
 CHANNEL_REGISTERED_CONFIG="${INPUT_DIR}/${LAYOUT_FILE%.txt}.registered.txt"
 OUTPUT_CONFIG_FILE="${WORK_DIR}/${OUTPUT_CONFIG}"
 OUTPUT_DIRECTORY="$INPUT_DIR"
+STITCHED_DIR="${WORK_DIR}/stitched${REG_DIR_SUFFIX}"
+if [[ -n "$MAIN_Z" ]]; then
+    printf -v MAIN_Z_LABEL 'z%03d' "${MAIN_Z#"${MAIN_Z%%[!0]*}"}"
+fi
 case "$SAVE_FORMAT" in
-    tiff) EXPECTED_OUTPUT_FILE="${OUTPUT_DIRECTORY}/${OUTPUT_NAME}_2d_Fiji.tif" ;;
-    ome_tiff) EXPECTED_OUTPUT_FILE="${OUTPUT_DIRECTORY}/${OUTPUT_NAME}_2d_Fiji.ome.tif" ;;
-    ome_bigtiff) EXPECTED_OUTPUT_FILE="${OUTPUT_DIRECTORY}/${OUTPUT_NAME}_2d_Fiji.ome.btf" ;;
+    tiff) OUTPUT_EXTENSION=".tif" ;;
+    ome_tiff) OUTPUT_EXTENSION=".ome.tif" ;;
+    ome_bigtiff) OUTPUT_EXTENSION=".ome.btf" ;;
     *) echo "Error: unsupported --save_format: $SAVE_FORMAT" >&2; exit 1 ;;
 esac
-STITCHED_DIR="${WORK_DIR}/stitched${REG_DIR_SUFFIX}"
-STITCHED_OUTPUT_FILE="${STITCHED_DIR}/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
+EXPECTED_OUTPUT_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_2d_Fiji${OUTPUT_EXTENSION}"
+STITCHED_OUTPUT_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
+if [[ -n "$MAIN_Z" ]]; then
+    EXPECTED_MAIN_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_${MAIN_Z_LABEL}_2d_Fiji${OUTPUT_EXTENSION}"
+    STITCHED_MAIN_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_MAIN_FILE")"
+fi
 
 print_slurm_info
 echo "[PARAM] PROJECT_ROOT=${PROJECT_ROOT}"
@@ -168,6 +179,7 @@ echo "[PARAM] SUBPIXEL_ACCURACY=${SUBPIXEL_ACCURACY}"
 echo "[PARAM] COMPUTATION_PARAMETERS=${COMPUTATION_PARAMETERS}"
 echo "[PARAM] IMAGE_OUTPUT=${IMAGE_OUTPUT}"
 echo "[PARAM] SAVE_FORMAT=${SAVE_FORMAT}"
+echo "[PARAM] MAIN_Z=${MAIN_Z}"
 echo "[PARAM] DRY_RUN=${DRY_RUN}"
 
 BSH_FILE="${SCRIPT_DIR}/fiji_grid_collection_stitch.bsh"
@@ -177,6 +189,10 @@ echo "[PATH] INPUT_CONFIG_FILE=${INPUT_CONFIG_FILE}"
 echo "[PATH] OUTPUT_CONFIG_FILE=${OUTPUT_CONFIG_FILE}"
 echo "[PATH] EXPECTED_OUTPUT_FILE=${EXPECTED_OUTPUT_FILE}"
 echo "[PATH] STITCHED_OUTPUT_FILE=${STITCHED_OUTPUT_FILE}"
+if [[ -n "$MAIN_Z" ]]; then
+    echo "[PATH] EXPECTED_MAIN_FILE=$EXPECTED_MAIN_FILE"
+    echo "[PATH] STITCHED_MAIN_FILE=$STITCHED_MAIN_FILE"
+fi
 echo "[PATH] BSH_FILE=${BSH_FILE}"
 echo "[PATH] FIJI_DIR=${FIJI_DIR}"
 echo "[PATH] FIJI_EXECUTABLE=${FIJI_EXECUTABLE}"
@@ -197,10 +213,11 @@ export INPUT_DIR OUTPUT_NAME STITCH_PATTERN
 export LAYOUT_FILE
 export REGRESSION_THRESHOLD MAX_AVG_DISPLACEMENT_THRESHOLD
 export ABSOLUTE_DISPLACEMENT_THRESHOLD FUSION_METHOD COMPUTE_OVERLAP
-export SUBPIXEL_ACCURACY COMPUTATION_PARAMETERS IMAGE_OUTPUT OUTPUT_DIRECTORY SAVE_FORMAT SCRIPT_DIR
+export SUBPIXEL_ACCURACY COMPUTATION_PARAMETERS IMAGE_OUTPUT OUTPUT_DIRECTORY SAVE_FORMAT MAIN_Z SCRIPT_DIR
 "$FIJI_EXECUTABLE" --headless --console "$BSH_FILE"
 
 [[ -s "$EXPECTED_OUTPUT_FILE" ]] || { echo "Error: Fiji output missing: $EXPECTED_OUTPUT_FILE" >&2; exit 1; }
+[[ -z "$MAIN_Z" || -s "$EXPECTED_MAIN_FILE" ]] || { echo "Error: Fiji main output missing: $EXPECTED_MAIN_FILE" >&2; exit 1; }
 [[ -s "$CHANNEL_REGISTERED_CONFIG" ]] || { echo "Error: registered config missing or empty: $CHANNEL_REGISTERED_CONFIG" >&2; exit 1; }
 cp "$CHANNEL_REGISTERED_CONFIG" "$OUTPUT_CONFIG_FILE"
 [[ -s "$OUTPUT_CONFIG_FILE" ]] || { echo "Error: copied config missing or empty: $OUTPUT_CONFIG_FILE" >&2; exit 1; }
@@ -208,3 +225,8 @@ mkdir -p "$STITCHED_DIR"
 cp -f -- "$EXPECTED_OUTPUT_FILE" "$STITCHED_OUTPUT_FILE"
 [[ -s "$STITCHED_OUTPUT_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_OUTPUT_FILE" >&2; exit 1; }
 echo "[COPY] ${EXPECTED_OUTPUT_FILE} -> ${STITCHED_OUTPUT_FILE}"
+if [[ -n "$MAIN_Z" ]]; then
+    cp -f -- "$EXPECTED_MAIN_FILE" "$STITCHED_MAIN_FILE"
+    [[ -s "$STITCHED_MAIN_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_MAIN_FILE" >&2; exit 1; }
+    echo "[COPY] ${EXPECTED_MAIN_FILE} -> ${STITCHED_MAIN_FILE}"
+fi

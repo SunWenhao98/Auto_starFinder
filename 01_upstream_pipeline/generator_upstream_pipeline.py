@@ -277,6 +277,7 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
+        optional_args=(("fiji_stitch_initial_main_z", "--main_z"),),
     ),
     "ashlar_stitch_initial": StepSpec(
         "run_ashlar_stitch_initial", "script_ashlar_stitch_initial",
@@ -328,6 +329,10 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
+        optional_args=(
+            ("fiji_stitch_mosaic_main_z", "--main_z"),
+            ("fiji_stitch_mosaic_xy_only", "--mosaic_xy_only"),
+        ),
     ),
     "ashlar_stitch_mosaic": StepSpec(
         "run_ashlar_stitch_mosaic", "script_ashlar_stitch_mosaic",

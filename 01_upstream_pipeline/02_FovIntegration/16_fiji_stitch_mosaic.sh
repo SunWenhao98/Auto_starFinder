@@ -23,6 +23,8 @@ Options:
   --fusion_method NAME
   --image_output NAME
   --save_format FORMAT
+  --main_z INDEX  Also export this 1-based Z slice from the fused stack.
+  --mosaic_xy_only BOOL  Use the fixed XY layout with all tile Z offsets set to zero.
   --script_dir PATH
   --fiji_dir PATH
   --dry_run BOOL
@@ -59,6 +61,8 @@ OUTPUT_PREFIX="stitched_fiji"
 FUSION_METHOD="Linear Blending"
 IMAGE_OUTPUT="Fuse and display"
 SAVE_FORMAT="tiff"
+MAIN_Z=""
+MOSAIC_XY_ONLY="false"
 DRY_RUN="false"
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -76,6 +80,8 @@ while [[ $# -gt 0 ]]; do
         --fusion_method) FUSION_METHOD="$2"; shift 2 ;;
         --image_output) IMAGE_OUTPUT="$2"; shift 2 ;;
         --save_format) SAVE_FORMAT="$2"; shift 2 ;;
+        --main_z) MAIN_Z="$2"; shift 2 ;;
+        --mosaic_xy_only) MOSAIC_XY_ONLY="$2"; shift 2 ;;
         --dry_run) DRY_RUN="$2"; shift 2 ;;
         -h|--help) print_usage; exit 0 ;;
         *) echo "Error: unknown parameter: $1" >&2; print_usage >&2; exit 1 ;;
@@ -141,6 +147,8 @@ echo "[PARAM] OUTPUT_PREFIX=${OUTPUT_PREFIX}"
 echo "[PARAM] FUSION_METHOD=${FUSION_METHOD}"
 echo "[PARAM] IMAGE_OUTPUT=${IMAGE_OUTPUT}"
 echo "[PARAM] SAVE_FORMAT=${SAVE_FORMAT}"
+echo "[PARAM] MAIN_Z=${MAIN_Z}"
+echo "[PARAM] MOSAIC_XY_ONLY=${MOSAIC_XY_ONLY}"
 echo "[PARAM] DRY_RUN=${DRY_RUN}"
 
 STITCH_PATTERN="Positions_from_file_mosaic"
@@ -160,7 +168,10 @@ if [[ "$DRY_RUN" != "true" ]]; then
     [[ -d "$FIJI_DIR" ]] || { echo "Error: Fiji directory not found: $FIJI_DIR" >&2; exit 1; }
     [[ -x "$FIJI_EXECUTABLE" ]] || { echo "Error: Fiji executable not found or not executable: $FIJI_EXECUTABLE" >&2; exit 1; }
 fi
-export FUSION_METHOD SUBPIXEL_ACCURACY IMAGE_OUTPUT SAVE_FORMAT SCRIPT_DIR
+export FUSION_METHOD SUBPIXEL_ACCURACY IMAGE_OUTPUT SAVE_FORMAT MAIN_Z SCRIPT_DIR
+if [[ -n "$MAIN_Z" ]]; then
+    printf -v MAIN_Z_LABEL 'z%03d' "${MAIN_Z#"${MAIN_Z%%[!0]*}"}"
+fi
 
 IFS=',' read -r -a CHANNEL_ARRAY <<< "$CHANNEL_NAMES"
 for CHANNEL_NAME in "${CHANNEL_ARRAY[@]}"; do
@@ -171,27 +182,52 @@ for CHANNEL_NAME in "${CHANNEL_ARRAY[@]}"; do
     OUTPUT_NAME="${OUTPUT_PREFIX}_${CHANNEL_NAME}"
     OUTPUT_DIRECTORY="$INPUT_DIR"
     case "$SAVE_FORMAT" in
-        tiff) EXPECTED_OUTPUT_FILE="${OUTPUT_DIRECTORY}/${OUTPUT_NAME}_2d_Fiji.tif" ;;
-        ome_tiff) EXPECTED_OUTPUT_FILE="${OUTPUT_DIRECTORY}/${OUTPUT_NAME}_2d_Fiji.ome.tif" ;;
-        ome_bigtiff) EXPECTED_OUTPUT_FILE="${OUTPUT_DIRECTORY}/${OUTPUT_NAME}_2d_Fiji.ome.btf" ;;
+        tiff) OUTPUT_EXTENSION=".tif" ;;
+        ome_tiff) OUTPUT_EXTENSION=".ome.tif" ;;
+        ome_bigtiff) OUTPUT_EXTENSION=".ome.btf" ;;
         *) echo "Error: unsupported --save_format: $SAVE_FORMAT" >&2; exit 1 ;;
     esac
-    STITCHED_OUTPUT_FILE="${STITCHED_DIR}/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
-    echo "[COPY] ${INPUT_CONFIG_FILE} -> ${CHANNEL_LAYOUT_FILE}"
+    EXPECTED_OUTPUT_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_2d_Fiji${OUTPUT_EXTENSION}"
+    STITCHED_OUTPUT_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_OUTPUT_FILE")"
+    if [[ -n "$MAIN_Z" ]]; then
+        EXPECTED_MAIN_FILE="$OUTPUT_DIRECTORY/${OUTPUT_NAME}_${MAIN_Z_LABEL}_2d_Fiji${OUTPUT_EXTENSION}"
+        STITCHED_MAIN_FILE="$STITCHED_DIR/${PROJECT_NAME}_$(basename "$EXPECTED_MAIN_FILE")"
+    fi
+    if [[ "$MOSAIC_XY_ONLY" == "true" ]]; then
+        echo "[XY ONLY] ${INPUT_CONFIG_FILE} -> ${CHANNEL_LAYOUT_FILE}"
+    else
+        echo "[COPY] ${INPUT_CONFIG_FILE} -> ${CHANNEL_LAYOUT_FILE}"
+    fi
     echo "[COMMAND] ${FIJI_EXECUTABLE} --headless --console ${BSH_FILE}"
     echo "[OUTPUT] ${EXPECTED_OUTPUT_FILE}"
     echo "[OUTPUT] ${STITCHED_OUTPUT_FILE}"
+    if [[ -n "$MAIN_Z" ]]; then
+        echo "[OUTPUT] $EXPECTED_MAIN_FILE"
+        echo "[OUTPUT] $STITCHED_MAIN_FILE"
+    fi
     if [[ "$DRY_RUN" == "true" ]]; then
         continue
     fi
-    cp "$INPUT_CONFIG_FILE" "$CHANNEL_LAYOUT_FILE"
+    if [[ "$MOSAIC_XY_ONLY" == "true" ]]; then
+        # Match Fiji's tile rows and preserve the original coordinate text around Z.
+        sed -E '/^[[:blank:]]*#/b; s/^(([^;]*;){2}[[:blank:]]*\([^,()]+,[^,()]+,[[:blank:]]*)[^,()[:space:]]+([[:blank:]]*\).*)$/\10\3/' \
+            "$INPUT_CONFIG_FILE" > "$CHANNEL_LAYOUT_FILE"
+    else
+        cp "$INPUT_CONFIG_FILE" "$CHANNEL_LAYOUT_FILE"
+    fi
     export INPUT_DIR OUTPUT_NAME STITCH_PATTERN LAYOUT_FILE OUTPUT_DIRECTORY
     "$FIJI_EXECUTABLE" --headless --console "$BSH_FILE"
     [[ -s "$EXPECTED_OUTPUT_FILE" ]] || { echo "Error: Fiji output missing: $EXPECTED_OUTPUT_FILE" >&2; exit 1; }
+    [[ -z "$MAIN_Z" || -s "$EXPECTED_MAIN_FILE" ]] || { echo "Error: Fiji main output missing: $EXPECTED_MAIN_FILE" >&2; exit 1; }
     mkdir -p "$STITCHED_DIR"
     cp -f -- "$EXPECTED_OUTPUT_FILE" "$STITCHED_OUTPUT_FILE"
     [[ -s "$STITCHED_OUTPUT_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_OUTPUT_FILE" >&2; exit 1; }
     echo "[COPY] ${EXPECTED_OUTPUT_FILE} -> ${STITCHED_OUTPUT_FILE}"
+    if [[ -n "$MAIN_Z" ]]; then
+        cp -f -- "$EXPECTED_MAIN_FILE" "$STITCHED_MAIN_FILE"
+        [[ -s "$STITCHED_MAIN_FILE" ]] || { echo "Error: copied stitched output missing or empty: $STITCHED_MAIN_FILE" >&2; exit 1; }
+        echo "[COPY] ${EXPECTED_MAIN_FILE} -> ${STITCHED_MAIN_FILE}"
+    fi
 done
 if [[ "$DRY_RUN" == "true" ]]; then
     FINAL_STATUS="DRY_RUN_DONE"

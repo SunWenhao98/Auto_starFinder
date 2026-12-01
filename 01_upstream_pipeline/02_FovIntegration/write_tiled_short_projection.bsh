@@ -1,0 +1,72 @@
+import ij.ImagePlus;
+import ij.measure.Calibration;
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.ShortBuffer;
+import java.nio.file.CopyOption;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import loci.formats.FormatTools;
+import loci.formats.MetadataTools;
+import loci.formats.meta.IMetadata;
+import loci.formats.out.OMETiffWriter;
+import loci.formats.tiff.IFD;
+
+void writeTiledShortProjection(ImagePlus projection, String outputPath) {
+    int width = projection.getWidth();
+    int height = projection.getHeight();
+    if (projection.getBitDepth() != 16 || projection.getStackSize() != 1) {
+        throw new IllegalArgumentException("Expected a single 16-bit Fiji projection");
+    }
+    short[] pixels = (short[]) projection.getProcessor().getPixels();
+
+    IMetadata metadata = MetadataTools.createOMEXMLMetadata();
+    MetadataTools.populateMetadata(metadata, 0, projection.getTitle(), false,
+        "XYCZT", "uint16", width, height, 1, 1, 1, 1);
+    Calibration cal = projection.getCalibration();
+    metadata.setPixelsPhysicalSizeX(FormatTools.getPhysicalSizeX(cal.pixelWidth, cal.getXUnit()), 0);
+    metadata.setPixelsPhysicalSizeY(FormatTools.getPhysicalSizeY(cal.pixelHeight, cal.getYUnit()), 0);
+    metadata.setPixelsPhysicalSizeZ(FormatTools.getPhysicalSizeZ(cal.pixelDepth, cal.getZUnit()), 0);
+    metadata.setPixelsTimeIncrement(FormatTools.getTime(cal.frameInterval, cal.getTimeUnit()), 0);
+
+    File target = new File(outputPath);
+    if (target.exists()) {
+        throw new IllegalStateException("Projection output already exists: " + target);
+    }
+    Path temporaryDirectory = Files.createTempDirectory(target.getParentFile().toPath(), ".fiji-projection-");
+    Path temporary = temporaryDirectory.resolve(target.getName());
+    OMETiffWriter writer = new OMETiffWriter();
+    try {
+        try {
+            writer.setMetadataRetrieve(metadata);
+            writer.setInterleaved(false);
+            writer.setBigTiff(true);
+            int tileWidth = writer.setTileSizeX(1024);
+            int tileHeight = writer.setTileSizeY(1024);
+            writer.setId(temporary.toAbsolutePath().toString());
+            IFD ifd = new IFD();
+            for (int y = 0; y < height; y += tileHeight) {
+                int h = Math.min(tileHeight, height - y);
+                for (int x = 0; x < width; x += tileWidth) {
+                    int w = Math.min(tileWidth, width - x);
+                    ByteBuffer bytes = ByteBuffer.allocate(2 * w * h).order(ByteOrder.BIG_ENDIAN);
+                    ShortBuffer values = bytes.asShortBuffer();
+                    for (int row = 0; row < h; row++) {
+                        values.put(pixels, (y + row) * width + x, w);
+                    }
+                    writer.saveBytes(0, bytes.array(), ifd, x, y, w, h);
+                }
+            }
+        } finally {
+            writer.close();
+        }
+        CopyOption[] moveOptions = new CopyOption[] { StandardCopyOption.ATOMIC_MOVE };
+        Files.move(temporary, target.toPath(), moveOptions);
+    } finally {
+        Files.deleteIfExists(temporary);
+        Files.deleteIfExists(temporaryDirectory);
+    }
+    print("Wrote tiled OME BigTIFF " + width + "x" + height + ": " + target);
+}

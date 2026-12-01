@@ -18,6 +18,7 @@ computationParameters = "";
 imageOutput = "";
 outputDirectory = "";
 saveFormat = "";
+returnStitchingParameters = "";
 
 records = split(getArgument(), ";");
 for (recordIndex = 0; recordIndex < records.length; recordIndex++) {
@@ -45,6 +46,7 @@ for (recordIndex = 0; recordIndex < records.length; recordIndex++) {
     else if (key == "image_output") imageOutput = value;
     else if (key == "output_directory") outputDirectory = value;
     else if (key == "save_format") saveFormat = value;
+    else if (key == "return_stitching_parameters") returnStitchingParameters = value;
     else exit("Unknown macro argument key: " + key);
 }
 
@@ -132,6 +134,7 @@ if (stitchPattern == "Snake_row_Right_down") {
             "image_output=[" + imageOutput + "] " +
             "output_directory=[" + outputDirectory + "]";
 
+    if (returnStitchingParameters == "true") return params;
     run("Grid/Collection stitching", params);
     // saveAs("Tiff", inputDir + "/" + outputName + "_3dnew.tif");
     run("Z Project...", "projection=[Max Intensity]");
@@ -210,6 +213,7 @@ if (stitchPattern == "Snake_row_Right_down") {
             mosaicSubpixelAccuracyOption +
             "image_output=[" + imageOutput + "]";
 
+    if (returnStitchingParameters == "true") return params;
     run("Grid/Collection stitching", params);
     // saveAs("Tiff", inputDir + "/" + outputName + "_3d_Fiji.tif");
     run("Z Project...", "projection=[Max Intensity]");
