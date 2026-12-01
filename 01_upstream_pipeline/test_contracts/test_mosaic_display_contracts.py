@@ -237,20 +237,47 @@ class MosaicDisplayContracts(unittest.TestCase):
                 else:
                     first_outputs = {filename: filename.read_bytes() for filename in output.iterdir()}
 
-    def test_large_mosaic_png_uses_a_pyramid_level(self):
-        pixels = np.full((65, 2305), 200, dtype=np.uint8)
+    def test_png_only_matches_pyramid_preview_and_indexes_source_tiffs(self):
+        yy, xx = np.indices((65, 4097))
+        pixels = ((17 * yy + 31 * xx) % 250 + 1).astype(np.uint8)
+        marker = (pixels.astype(np.uint16) * 3 + 3200)
+        marker[25:29, 510:516] += 2500
         tifffile.imwrite(self.root / "large.tif", pixels)
+        tifffile.imwrite(self.root / "marker.tif", marker)
+        sources = {"DAPI": "large.tif", "marker": "marker.tif"}
         self.manifest.write_text(json.dumps({
-            "pixel_size_um": 0.142, "planes": {"mip": {"DAPI": "large.tif"}},
+            "pixel_size_um": 0.142, "planes": {"mip": sources, "z023": sources},
         }))
-        self.profile.write_text("{}")
+        self.profile.write_text(json.dumps({
+            "channels": {
+                "DAPI": {"color": [0, 64, 255], "limits": [30, 200]},
+                "marker": {"color": [255, 128, 0], "limits": [0, 2000], "background_radius_px": 3},
+            },
+            "overlays": {"all": ["DAPI", "marker"]},
+        }))
         output = self.root / "large_preview"
-        result = self.run_display(output)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        np.testing.assert_array_equal(tifffile.imread(output / "mip.ome.tif"), pixels)
-        with Image.open(output / "mip_01_DAPI.png") as png:
-            self.assertEqual(png.size, (1153, 33))
-            self.assertEqual(png.getpixel((1152, 32)), (200, 200, 200))
+        preview_only = self.root / "png_only"
+        flags = ("--apply_display_mapping", "--subtract_background")
+        for result in (
+            self.run_display(output, *flags),
+            self.run_display(preview_only, *flags, "--png_only"),
+        ):
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            {file.name for file in preview_only.iterdir()},
+            {"display_presets.json", "mip_01_all.png", "z023_01_all.png"},
+        )
+        presets = json.loads((preview_only / "display_presets.json").read_text())
+        for plane, record in presets["planes"].items():
+            self.assertEqual(record["source_images"], {
+                channel: str(self.root / filename) for channel, filename in sources.items()
+            })
+            self.assertEqual(record["png_preview"]["pyramid_level"], 2)
+            self.assertNotIn("image", record)
+            png_name = record["png_preview"]["overlays"]["all"]
+            with Image.open(output / png_name) as expected, Image.open(preview_only / png_name) as png:
+                self.assertEqual(png.size, (1025, 17))
+                np.testing.assert_array_equal(np.asarray(png), np.asarray(expected))
 
     def test_mismatched_shape_and_existing_directory_are_rejected(self):
         tifffile.imwrite(self.root / "if_dapi.tif", self.if_dapi[:-1])

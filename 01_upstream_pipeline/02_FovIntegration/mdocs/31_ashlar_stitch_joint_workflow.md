@@ -54,7 +54,7 @@ new_joint_workdir/
 
 ## 共同画布与输出
 
-每轮都使用以下关系，不再按各轮 config 分别归零：
+默认的 `canvas_mode=joint` 为各轮共用输出画布：
 
 ```text
 canvas_pixel_yx = joint_coordinate_yx - canvas_origin_yx
@@ -95,7 +95,9 @@ ashlar_joint_mosaic_canvas_mode = joint
 
 平场在传感器 XY 方向应用，随后才旋转和重放轮次变换。每个校正通道的输出前缀旁保存实际使用的 `_flatfield.tif`。`p32` 的 `--flat_field auto` 从当前 config 实际消费的 FOV 估计，供同样本诊断。融合取整可单独打开，用于整数重叠区域的舍入对照。
 
-`canvas_mode=ref` 只从已求解的参考轮位置计算画布，依然重放各轮既有 tile 变换。每个 `_canvas.json` 写出实际原点和尺寸，用于核对叠加位置。此模式会裁掉 ref 画布外的 moving 覆盖，试绘使用独立的 `stitch_result_dirname`。
+`canvas_mode=ref` 使用已求解的参考轮外包范围，仍重放各轮 tile 变换。超出 ref 画布的 moving 区域会裁掉。
+
+`canvas_mode=round` 使用当前轮次的外包范围。外包原点取该轮已求解的 FOV 左上位置最小值，画布尺寸为 `ceil(最大位置 - 最小位置 + tile_size_yx)`。每轮沿用联合求解的 XY 坐标、旋转和 tile 变换，因此可保留超出 ref 的覆盖。同轮所有通道的 MIP 和指定切片共用该画布。使用 `ref` 或 `round` 时，每通道的 `_canvas.json` 记录其在公共 XY 坐标系中的原点和尺寸。
 
 新的展示入口为 `35_prepare_mosaic_display.sh`，日志写在 `logs035_mosaic_display`。旧配置引用的 `33_prepare_mosaic_display.sh` 仍可转发至 35，保留历史日志目录。
 

@@ -6,14 +6,11 @@
 
 ## 📋 文档定位
 
-Step 25 是 Python registration backend。它对 fixed/reference mosaic 与 moving mosaic 估计二维平移，先写出 Python backend 的 transform/diagnostic 文件，再在同一个 SLURM job 中调用共享的 Step 29 application runner，把 moving mosaic 反采样到 fixed canvas，并生成 registered image、preview 和 QC 文件。
+Step 25 对 fixed/reference mosaic 与 moving mosaic 估计二维平移。注册通过 QC 后生成 `*.python.transform.json`、`*.python.transform.csv` 和 `*.python.roi_diagnostics.csv`。
 
-它不是一个只输出两个 shift 数值的轻量脚本。wrapper 的成功条件包括两部分：
+B 路线使用 `--estimate_only true`，由独立 step 29 读取该 JSON 并应用同一个 XY 变换。step 29 生成配准图与 QC。独立运行 25 时默认 `--estimate_only false`，25 在同一作业中调用共享的 application runner，将 moving mosaic 重采样到 fixed canvas，并核对八项输出。
 
-1. `p25_register_mosaic_python.py` 的 registration quality 必须是 `PASS`。
-2. 共享 `p29_apply_mosaic_transform.py` 必须成功生成完整应用结果，且 wrapper 最后检查的八项输出都非空。
-
-25 与 26 是两个可并行的 registration backend；如果同时启用，25 不等待 26，26 也不等待 25。两者都在各自 job 内调用同一个 Step 29 runner，之后 Step 28 才负责比较两份 transform。
+25 与 26 可并行估计变换，Step 28 可比较两份 transform。
 
 ## 🔗 Runtime call chain
 
@@ -26,14 +23,15 @@ flowchart LR
     submit --> wrapper["25_register_mosaic_python.sh"]
     wrapper --> register["p25_register_mosaic_python.py"]
     register --> transform["python transform JSON/CSV/ROI CSV"]
-    transform --> apply["p29_apply_mosaic_transform.py"]
+    transform -->|"estimate_only=false"| apply["p29_apply_mosaic_transform.py"]
+    transform -->|"estimate_only=true"| status
     apply --> outputs["registered OME-BigTIFF + application JSON + preview + QC"]
     outputs --> status["STATUS: SUCCESS"]
     register -.->|non-PASS or error| failed["STATUS: FAILED"]
     apply -.->|error or empty output| failed
 ```
 
-调用关系的关键点是：`p29_apply_mosaic_transform.py` 并不是在 25 完成后由 generator 另起一个 job；它是被 `25_register_mosaic_python.sh` 在同一 job 中直接调用的共享功能层。独立 replay wrapper 的说明见 [`29_apply_mosaic_transform_workflow.md`](29_apply_mosaic_transform_workflow.md)。
+独立 step 29 的 wrapper 和输入契约见 [29_apply_mosaic_transform_workflow.md](29_apply_mosaic_transform_workflow.md)。
 
 ## ⚙️ Config/generator entry
 
@@ -147,6 +145,7 @@ set -euo pipefail
 | Python registration | `--upsample_factor`, `--min_overlap_ratio`, `--max_roi_spread_px` | `20`, `0.2`, `1.0` |
 | application | `--tile_size_px`, `--interpolation_order`, `--preview_downsample`, `--compression` | `1024`, `1`, `16`, `zlib` |
 | 文件覆盖 | `--overwrite`, `--dry_run` | `false`, `false` |
+| 只估计变换 | `--estimate_only` | `false` |
 
 ### 3. 默认值、解析和前置校验：`62-111`
 
@@ -213,38 +212,14 @@ APPLY_COMMAND=(
 
 ### 6. 命令打印与 dry-run：`159-167`
 
-wrapper 先用 `printf '%q'` 打印两条最终命令，便于复核参数映射。若 `--dry_run true`，在输入文件检查、conda 激活和实际计算前直接退出 0；因此 dry-run 只验证命令拼装，不代表图像、Python 依赖或输出可用。
+wrapper 用 `printf '%q'` 打印当前分支的命令。若 `--dry_run true`，在输入检查、conda 激活和计算前退出。
 
-非 dry-run 时，wrapper 检查 fixed/moving 文件以及两个 runner 文件存在，然后创建 `OUTPUT_PREFIX` 的父目录。
+### 7. 环境、顺序、输出检查与状态
 
-### 7. 环境、顺序、输出检查与状态：`168-186`
-
-```bash
-trap 'exit_code=$?; if [[ $exit_code -ne 0 ]]; then
-    echo "STATUS: FAILED | SLURM_JOB_NAME=${SLURM_JOB_NAME:-N/A}"
-fi' EXIT
-
-source "/gpfs/share/home/${USER}/anaconda3/etc/profile.d/conda.sh"
-set +u
-conda activate "$CONDA_ENV"
-set -u
-export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
-export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
-"${REGISTER_COMMAND[@]}"
-"${APPLY_COMMAND[@]}"
-```
-
-这里是实际执行顺序：
-
-1. 记录失败 trap 与 SLURM 信息。
-2. 激活 Python conda environment。
-3. 把线程数交给 NumPy/SciPy 依赖使用。
-4. 运行 p25 registration。
-5. 只有 p25 返回 0 后，才运行 p29 application。
-6. 逐项检查八个预期文件为非空。
-7. 打印耗时和 `STATUS: SUCCESS`，然后解除 EXIT trap。
-
-因此 wrapper 的成功不是“p25 算出一个 shift”这么简单，而是 registration、transform 写出、full-resolution application、QC 输出全部完成。
+1. wrapper 按当前分支准备所需输入和工作目录，激活 `ashlar` 环境。
+2. p25 估计变换，注册 QC 为 `PASS` 时输出 JSON、变换 CSV 和 ROI CSV。
+3. `--estimate_only true` 时，wrapper 核对这三项输出。`--estimate_only false` 时，wrapper 先调用 p29，再核对全部八项输出。
+4. EXIT trap 记录结束时间、耗时和作业状态。
 
 ## 🧮 Python runner 执行顺序：`p25_register_mosaic_python.py`
 

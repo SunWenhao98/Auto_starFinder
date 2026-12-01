@@ -30,21 +30,34 @@ def open_plane(path):
             yield zarr.open_array(store=store, mode="r")
 
 
+def read_tile(array, y, x, y1, x1, radius, dtype):
+    if radius == 0:
+        return np.ascontiguousarray(array[y:y1, x:x1], dtype=dtype)
+    halo = 2 * radius  # erosion and dilation each need one radius
+    y0, x0 = max(y - halo, 0), max(x - halo, 0)
+    block = array[y0 : y1 + halo, x0 : x1 + halo]
+    size = 2 * radius + 1
+    block = white_tophat(block, size=(size, size), mode="reflect")
+    return np.ascontiguousarray(block[y - y0 : y1 - y0, x - x0 : x1 - x0], dtype=dtype)
+
+
 def base_tiles(arrays, radii, dtype):
     for array, radius in zip(arrays, radii):
         height, width = array.shape
-        halo = 2 * radius  # erosion and dilation each need one radius
         for y in range(0, height, TILE_SIZE):
             for x in range(0, width, TILE_SIZE):
                 y1, x1 = min(y + TILE_SIZE, height), min(x + TILE_SIZE, width)
-                y0, x0 = max(y - halo, 0), max(x - halo, 0)
-                block = array[y0 : y1 + halo, x0 : x1 + halo]
-                if radius:
-                    size = 2 * radius + 1
-                    block = white_tophat(block, size=(size, size), mode="reflect")
-                    block = block[y - y0 : y1 - y0, x - x0 : x1 - x0]
-                yield np.ascontiguousarray(block, dtype=dtype)
+                yield read_tile(array, y, x, y1, x1, radius, dtype)
 
+
+def half_resolution(block, dtype):
+    height, width = block.shape
+    if height % 2 or width % 2:
+        block = np.pad(block, ((0, height % 2), (0, width % 2)), mode="edge")
+    reduced = block.reshape(
+        (height + 1) // 2, 2, (width + 1) // 2, 2
+    ).mean(axis=(1, 3), dtype=np.float32)
+    return np.rint(reduced).astype(dtype)
 
 def subresolution_tiles(path, previous_level, shape, num_channels, dtype):
     """Reduce the previous TIFF level a tile at a time, keeping odd edge pixels."""
@@ -62,13 +75,7 @@ def subresolution_tiles(path, previous_level, shape, num_channels, dtype):
                             2 * y : 2 * (y + TILE_SIZE),
                             2 * x : 2 * (x + TILE_SIZE),
                         ]
-                        h, w = block.shape
-                        if h % 2 or w % 2:
-                            block = np.pad(block, ((0, h % 2), (0, w % 2)), mode="edge")
-                        reduced = block.reshape(
-                            (h + 1) // 2, 2, (w + 1) // 2, 2
-                        ).mean(axis=(1, 3), dtype=np.float32)
-                        yield np.rint(reduced).astype(dtype)
+                        yield half_resolution(block, dtype)
 
 
 def write_pyramid(path, channels, arrays, radii, pixel_size_um, dtype, shapes):
@@ -140,16 +147,29 @@ def plane_presets(channels, arrays, settings, overlays, display_mapping):
     return presets
 
 
-def write_png_previews(path, plane, overlays, level_shapes):
-    """Render the overlay presets from a bounded level of the finished TIFF."""
-    level = next(i for i, shape in enumerate(level_shapes) if max(shape) <= PNG_MAX_EDGE_PX)
-    shape = level_shapes[level]
-    with tifffile.TiffFile(path) as tif:
-        preview = tif.series[0].levels[level]
-        pixels = preview.asarray()
-        if preview.axes == "YX":
-            pixels = pixels[None, ...]
+def read_preview_pixels(arrays, radii, dtype, level, shape):
+    """Build the preview level directly from bounded input windows."""
+    pixels = np.empty((len(arrays), *shape), dtype=dtype)
+    factor = 2**level
+    step = max(1, TILE_SIZE // factor)
+    for channel, (array, radius) in enumerate(zip(arrays, radii)):
+        height, width = array.shape
+        for y in range(0, shape[0], step):
+            for x in range(0, shape[1], step):
+                y1, x1 = min(y + step, shape[0]), min(x + step, shape[1])
+                block = read_tile(
+                    array, y * factor, x * factor,
+                    min(y1 * factor, height), min(x1 * factor, width), radius, dtype,
+                )
+                for _ in range(level):
+                    block = half_resolution(block, dtype)
+                pixels[channel, y:y1, x:x1] = block
+    return pixels
 
+
+def write_png_previews(output_dir, plane, overlays, pixels, level):
+    """Render the overlay presets from a bounded resolution level."""
+    shape = pixels.shape[1:]
     filenames = {}
     for index, (name, preset) in enumerate(overlays.items(), start=1):
         rgb = np.zeros((*shape, 3), dtype=np.float32)
@@ -163,7 +183,7 @@ def write_png_previews(path, plane, overlays, level_shapes):
         np.rint(rgb, out=rgb)
         label = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:64] or "overlay"
         name_png = f"{plane}_{index:02d}_{label}.png"
-        Image.fromarray(rgb.astype(np.uint8)).save(path.parent / name_png)
+        Image.fromarray(rgb.astype(np.uint8)).save(output_dir / name_png)
         filenames[name] = name_png
     print(f"[DISPLAY] {plane}: wrote {len(filenames)} PNG previews at {shape[1]} × {shape[0]} px")
     return {"shape_yx": shape, "pyramid_level": level, "overlays": filenames}
@@ -175,6 +195,7 @@ def prepare_display(
     output_dir,
     subtract_background,
     apply_display_mapping,
+    png_only=False,
 ):
     manifest = json.loads(input_manifest.read_text())
     profile = json.loads(display_profile.read_text())
@@ -235,19 +256,30 @@ def prepare_display(
             # Promote mixed uint8 and uint16 by casting the stored values exactly.
             dtype = np.result_type(*(array.dtype for array in arrays))
             groups = plane_presets(channels, arrays, settings, overlays, apply_display_mapping)
-            output_image = output_dir / f"{plane}.ome.tif"
-            print(f"[DISPLAY] {plane}: writing {len(level_shapes)} resolutions to {output_image}")
-            write_pyramid(
-                output_image, channels, arrays, radii, pixel_size_um, dtype, level_shapes
-            )
+            level = next(i for i, dims in enumerate(level_shapes) if max(dims) <= PNG_MAX_EDGE_PX)
+            if png_only:
+                pixels = read_preview_pixels(arrays, radii, dtype, level, level_shapes[level])
+                image_sources = {"source_images": {channel: str(path) for channel, path in paths.items()}}
+            else:
+                output_image = output_dir / f"{plane}.ome.tif"
+                print(f"[DISPLAY] {plane}: writing {len(level_shapes)} resolutions to {output_image}")
+                write_pyramid(
+                    output_image, channels, arrays, radii, pixel_size_um, dtype, level_shapes
+                )
+                with tifffile.TiffFile(output_image) as tif:
+                    preview = tif.series[0].levels[level]
+                    pixels = preview.asarray()
+                    if preview.axes == "YX":
+                        pixels = pixels[None, ...]
+                image_sources = {"image": output_image.name}
         presets["planes"][plane] = {
-            "image": output_image.name,
+            **image_sources,
             "channels": channels,
             "shape_yx": shape,
             "dtype": dtype.name,
             "background_radius_px": dict(zip(channels, radii)),
             "overlays": groups,
-            "png_preview": write_png_previews(output_image, plane, groups, level_shapes),
+            "png_preview": write_png_previews(output_dir, plane, groups, pixels, level),
         }
 
     with (output_dir / "display_presets.json").open("x") as handle:
@@ -262,4 +294,5 @@ if __name__ == "__main__":
     parser.add_argument("--output_dir", required=True, type=Path)
     parser.add_argument("--subtract_background", action="store_true")
     parser.add_argument("--apply_display_mapping", action="store_true")
+    parser.add_argument("--png_only", action="store_true")
     prepare_display(**vars(parser.parse_args()))

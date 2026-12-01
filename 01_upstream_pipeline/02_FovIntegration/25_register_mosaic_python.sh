@@ -26,6 +26,7 @@ Options:
   --interpolation_order INT
   --preview_downsample INT
   --compression NAME
+  --estimate_only BOOL         write the transform and ROI diagnostics only
   --overwrite BOOL
   --dry_run BOOL
   --script_dir PATH
@@ -70,6 +71,7 @@ INTERPOLATION_ORDER="1"
 PREVIEW_DOWNSAMPLE="16"
 COMPRESSION="zlib"
 OVERWRITE="false"
+ESTIMATE_ONLY="false"
 DRY_RUN="false"
 
 while [[ $# -gt 0 ]]; do
@@ -96,6 +98,7 @@ while [[ $# -gt 0 ]]; do
         --preview_downsample) PREVIEW_DOWNSAMPLE="$2"; shift 2 ;;
         --compression) COMPRESSION="$2"; shift 2 ;;
         --overwrite) OVERWRITE="$2"; shift 2 ;;
+        --estimate_only) ESTIMATE_ONLY="${2,,}"; shift 2 ;;
         --dry_run) DRY_RUN="$2"; shift 2 ;;
         -h|--help) print_usage; exit 0 ;;
         *) echo "Error: unknown parameter: $1" >&2; print_usage >&2; exit 1 ;;
@@ -163,6 +166,7 @@ echo "[PARAM] INTERPOLATION_ORDER=${INTERPOLATION_ORDER}"
 echo "[PARAM] PREVIEW_DOWNSAMPLE=${PREVIEW_DOWNSAMPLE}"
 echo "[PARAM] COMPRESSION=${COMPRESSION}"
 echo "[PARAM] OVERWRITE=${OVERWRITE}"
+echo "[PARAM] ESTIMATE_ONLY=${ESTIMATE_ONLY}"
 echo "[PARAM] DRY_RUN=${DRY_RUN}"
 
 REGISTER_SCRIPT="${SCRIPT_DIR}/p25_register_mosaic_python.py"
@@ -209,12 +213,18 @@ echo "[PATH] OUTPUT_PREFIX=${OUTPUT_PREFIX}"
 echo "[PATH] SCRIPT_DIR=${SCRIPT_DIR}"
 echo "[PATH] CONDA_SH=${CONDA_SH}"
 printf '[COMMAND] '; printf '%q ' "${REGISTER_COMMAND[@]}"; printf '\n'
-printf '[COMMAND] '; printf '%q ' "${APPLY_COMMAND[@]}"; printf '\n'
+if [[ "$ESTIMATE_ONLY" != "true" ]]; then
+    printf '[COMMAND] '; printf '%q ' "${APPLY_COMMAND[@]}"; printf '\n'
+fi
 if [[ "$DRY_RUN" == "true" ]]; then
     FINAL_STATUS="DRY_RUN_DONE"
     exit 0
 fi
-for path in "$FIXED_MOSAIC" "$MOVING_MOSAIC" "$CONDA_SH" "$REGISTER_SCRIPT" "$APPLY_SCRIPT"; do
+input_paths=("$FIXED_MOSAIC" "$MOVING_MOSAIC" "$CONDA_SH" "$REGISTER_SCRIPT")
+if [[ "$ESTIMATE_ONLY" != "true" ]]; then
+    input_paths+=("$APPLY_SCRIPT")
+fi
+for path in "${input_paths[@]}"; do
     [[ -f "$path" ]] || { echo "Error: missing file: $path" >&2; exit 1; }
 done
 mkdir -p "$(dirname "$OUTPUT_PREFIX")"
@@ -223,8 +233,12 @@ set +u
 conda activate ashlar
 set -u
 "${REGISTER_COMMAND[@]}"
-"${APPLY_COMMAND[@]}"
+output_paths=("$TRANSFORM_JSON" "$SUMMARY_CSV" "$ROI_CSV")
+if [[ "$ESTIMATE_ONLY" != "true" ]]; then
+    "${APPLY_COMMAND[@]}"
+    output_paths+=("$REGISTERED_MOSAIC" "$APPLICATION_JSON" "$PREVIEW_TIF" "$QC_PNG" "$QC_PDF")
+fi
 
-for path in "$TRANSFORM_JSON" "$SUMMARY_CSV" "$ROI_CSV" "$REGISTERED_MOSAIC" "$APPLICATION_JSON" "$PREVIEW_TIF" "$QC_PNG" "$QC_PDF"; do
+for path in "${output_paths[@]}"; do
     [[ -s "$path" ]] || { echo "Error: missing or empty output: $path" >&2; exit 1; }
 done

@@ -142,6 +142,8 @@ Ashlar使用自己的方法根和相同布局约定；参考精配输出例如 `
 
 本批 IF 四通道、seqE 三通道分别调用 35，使用各自的输入清单、profile 和新输出目录，例如 `display_review/IF`、`display_review/seqE`。每次输出二维多通道 `mip.ome.tif`、RGB 叠加 PNG 与 `display_presets.json`；OME 的 C 轴是通道，不是完整 Z 堆栈。generator 每个 JOB 调用 35 一次，两轮使用两个 JOB。
 
+批次也可启用 `35_prepare_mosaic_display.sh --png_only true`。35 直接从每个 plane 的正式通道 TIFF 生成同尺寸、同色标的 PNG，`display_presets.json` 的 `source_images` 字段记录该 plane 的通道到正式 TIFF 路径。输入清单可同时列出 `mip` 和 `z023`。
+
 35 的 `mosaic_display_input_manifest`、`mosaic_display_profile` 接受绝对路径，也保留相对方法工作目录的路径。批次清单和profile保存在工作目录，图像仍留在各方法的数据目录；外置清单内的图像路径宜显式写绝对路径，若写相对路径则以清单自身父目录为基准。29的通道清单同样接受绝对路径，原有相对registration根的路径仍有效；清单内相对通道路径也以通道清单JSON自身的父目录为基准。
 
 同轮通道必须使用同一套拼接坐标、像素网格和方向。A 路线保留各轮自然画布，不增加强制跨轮统一；B/C 已有画布行为保留。Z 位移日志沿用，不新增指定层补偿。本批配置 `make_3d=false`、`slice_indices=`，以 MIP 为展示交付。一般工具的指定二维层接口保留，但不是本批必需产物。

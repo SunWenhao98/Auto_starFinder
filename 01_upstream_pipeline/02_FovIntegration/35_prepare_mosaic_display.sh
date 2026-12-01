@@ -14,13 +14,14 @@ print_usage() {
 Usage: 35_prepare_mosaic_display.sh --project_root PATH --project_name NAME
     --reg_dir_suffix SUFFIX --stitching_workdir NAME --input_manifest PATH
     --display_profile PATH --output_dirname NAME --script_dir PATH --conda_sh PATH
-    [--subtract_background BOOL] [--apply_display_mapping BOOL]
+    [--subtract_background BOOL] [--apply_display_mapping BOOL] [--png_only BOOL]
 
 Manifest and profile accept absolute paths or paths relative to the stitching
 workdir. The new output directory is relative to the stitching workdir.
-Run separately for IF (four MIP channels) and seqE (three, without Padlayer).
+Run separately for each round, with one or more planes in the manifest.
 Channels in one invocation must share a pixel grid; different rounds may differ.
-Each call writes a multi-channel 2D OME-TIFF and RGB overlay PNG previews.
+The default writes multi-channel 2D OME-TIFFs and RGB overlay PNGs.
+With --png_only true, the presets link to the input TIFFs and only PNGs are rendered.
 USAGE
 }
 
@@ -46,6 +47,7 @@ DISPLAY_PROFILE=""
 OUTPUT_DIRNAME="display_review"
 SUBTRACT_BACKGROUND="false"
 APPLY_DISPLAY_MAPPING="false"
+PNG_ONLY="false"
 SCRIPT_DIR=""
 CONDA_SH=""
 
@@ -60,6 +62,7 @@ while [[ $# -gt 0 ]]; do
         --output_dirname) OUTPUT_DIRNAME="$2"; shift 2 ;;
         --subtract_background) SUBTRACT_BACKGROUND="$2"; shift 2 ;;
         --apply_display_mapping) APPLY_DISPLAY_MAPPING="$2"; shift 2 ;;
+        --png_only) PNG_ONLY="$2"; shift 2 ;;
         --script_dir) SCRIPT_DIR="$2"; shift 2 ;;
         --conda_sh) CONDA_SH="$2"; shift 2 ;;
         -h|--help) print_usage; exit 0 ;;
@@ -88,6 +91,9 @@ fi
 if [[ "${APPLY_DISPLAY_MAPPING,,}" == "true" ]]; then
     OPTIONS+=(--apply_display_mapping)
 fi
+if [[ "${PNG_ONLY,,}" == "true" ]]; then
+    OPTIONS+=(--png_only)
+fi
 
 echo "开始时间: $(date '+%Y-%m-%d %H:%M:%S')"
 echo "Job ID:                ${SLURM_JOB_ID:-N/A}"
@@ -100,6 +106,7 @@ echo "Display profile:       ${PROFILE_FILE}"
 echo "Output directory:      ${OUTPUT_DIR}"
 echo "Subtract background:   ${SUBTRACT_BACKGROUND}"
 echo "Apply display mapping: ${APPLY_DISPLAY_MAPPING}"
+echo "PNG only:              ${PNG_ONLY}"
 echo "Runner:                ${RUNNER}"
 echo "Environment:           ashlar (${CONDA_SH})"
 

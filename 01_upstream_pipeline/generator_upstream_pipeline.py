@@ -280,6 +280,7 @@ STEP_SPECS = {
         optional_args=(
             ("fiji_stitch_initial_main_z", "--main_z"),
             ("fiji_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),
+            ("fiji_stitch_initial_render_config", "--render_config"),
         ),
     ),
     "ashlar_stitch_initial": StepSpec(
@@ -304,7 +305,10 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
-        optional_args=(("ashlar_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),),
+        optional_args=(
+            ("ashlar_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),
+            ("ashlar_stitch_initial_render_coordinates", "--render_coordinates"),
+        ),
     ),
     "prepare_moveimages": StepSpec(
         "run_prepare_moveimages", "script_prepare_moveimages", "prepare_moveimages",
@@ -382,6 +386,7 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
+        optional_args=(("pyreg_estimate_only", "--estimate_only"),),
     ),
     "matreg": StepSpec(
         "run_mosaic_registration_matlab", "script_register_mosaic_matlab", "mosaic_reg_matlab",
@@ -535,6 +540,7 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
+        optional_args=(("mosaic_display_png_only", "--png_only"),),
     ),
     "cellreads_integration": StepSpec(
         "run_cellreads_integration", "script_cellreads_integration",

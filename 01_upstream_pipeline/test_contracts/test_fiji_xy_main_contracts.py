@@ -38,6 +38,9 @@ fi
 if [[ "$STITCH_PATTERN" == "Positions_from_file" ]]; then
     cp "$INPUT_DIR/$LAYOUT_FILE" "$INPUT_DIR/${LAYOUT_FILE%.txt}.registered.txt"
 fi
+if [[ -n "${RENDER_LAYOUT_CAPTURE:-}" ]]; then
+    cp "$INPUT_DIR/$LAYOUT_FILE" "$RENDER_LAYOUT_CAPTURE"
+fi
 """,
         encoding="utf-8",
     )
@@ -155,6 +158,37 @@ def test_requested_fiji_main_must_be_present(fiji_job):
     assert "STATUS: FAILED" in result.stdout
     assert (workdir / "raw-DAPI" / "stitched_fiji_DAPI_2d_Fiji.ome.tif").is_file()
     assert not (workdir / "stitched_test").exists()
+
+
+def test_fiji_initial_renders_from_registered_xy_without_rewriting_coordinates(fiji_job):
+    workdir, original, common, environment = fiji_job
+    registered = workdir / "registered.txt"
+    registered.write_text(LAYOUT)
+    capture = workdir / "render_layout.txt"
+    environment["RENDER_LAYOUT_CAPTURE"] = str(capture)
+    channel = workdir / "raw-DAPI"
+    initial_copy = channel / "TileConfiguration.txt"
+    initial_copy.write_text("prior initial layout\n")
+
+    result = subprocess.run(
+        [
+            "bash", FOV_DIR / "15_fiji_stitch_initial.sh", *common,
+            "--source_channel", "raw-DAPI", "--render_config", registered.name,
+            "--main_z", "23", "--stitch_result_workdir", "Fiji/stitching_results/IF",
+        ],
+        env=environment, capture_output=True, text=True, timeout=20,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert registered.read_text() == original.read_text() == LAYOUT
+    assert initial_copy.read_text() == "prior initial layout\n"
+    assert list(channel.iterdir()) == [initial_copy]
+    assert capture.read_text() == XY_LAYOUT
+    final = workdir.parent / "stitching_results" / "IF"
+    assert {path.name for path in final.iterdir()} == {
+        "sample_stitched_raw-DAPI_2d_Fiji.ome.tif",
+        "sample_stitched_raw-DAPI_z023_2d_Fiji.ome.tif",
+    }
 
 
 def test_generated_fiji_commands_enable_xy_only_for_selected_mosaic(tmp_path):

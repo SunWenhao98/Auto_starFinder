@@ -2,7 +2,7 @@
 Ashlar direct stitch from pre-computed TileConfiguration.registered.txt.
 
 This skips EdgeAligner and reuses DAPI-derived coordinates and tile transforms
-for each round's channels. Three-round summaries define one shared canvas.
+for each round's channels. Render bounds can follow the joint or per-round layout.
 """
 
 import argparse
@@ -77,9 +77,9 @@ def build_parser():
     )
     parser.add_argument(
         "--canvas_mode",
-        choices=["joint", "ref"],
+        choices=["joint", "ref", "round"],
         default="joint",
-        help="Render on the joint canvas or the reference round's bounding canvas.",
+        help="Render on the joint, reference-round, or current-round bounding canvas.",
     )
     parser.add_argument(
         "--ref_canvas_config",
@@ -409,9 +409,9 @@ def main():
             if args.round_name == "IF":
                 transform_spec = summary.get("if_tile_transform")
             summary_mode = "legacy two-round summary; per-config canvas"
+    if args.canvas_mode != "joint" and "rounds" not in summary:
+        parser.error(f"--canvas_mode {args.canvas_mode} requires a joint summary with per-round metadata")
     if args.canvas_mode == "ref":
-        if "rounds" not in summary:
-            parser.error("--canvas_mode ref requires a joint summary with per-round metadata")
         ref_round = summary["rounds"]["ref"]
         ref_canvas_config = args.ref_canvas_config or ref_round["tile_config"]
         ref_tiles = TiffDirectReader._parse_config(ref_canvas_config, None, None)
@@ -421,6 +421,15 @@ def main():
         canvas_origin = ref_origin.tolist()
         canvas_shape = np.ceil(ref_upper - ref_origin).astype(int).tolist()
         summary_mode = "joint summary; reference canvas"
+    elif args.canvas_mode == "round":
+        # p31 writes the same 0.01-pixel positions to both the config and coordinate CSV.
+        tiles = TiffDirectReader._parse_config(args.config_file, None, None)
+        positions = np.asarray([[tile["y"], tile["x"]] for tile in tiles])
+        origin = positions.min(axis=0)
+        tile_size = np.asarray(summary["rounds"][args.round_name]["tile_size_yx"])
+        canvas_origin = origin.tolist()
+        canvas_shape = np.ceil(positions.max(axis=0) - origin + tile_size).astype(int).tolist()
+        summary_mode = "joint summary; current-round canvas"
     tile_transform = build_tile_transform(transform_spec)
 
     path_2d = f"{args.output_image_prefix}_2d.ome.tif"
@@ -437,7 +446,7 @@ def main():
     canvas_path = f"{args.output_image_prefix}_canvas.json"
     if use_flat_field:
         output_paths.append(applied_profile_path)
-    if ref_canvas_config is not None:
+    if args.canvas_mode != "joint":
         output_paths.append(canvas_path)
     existing_outputs = [path for path in output_paths if os.path.lexists(path)]
     if existing_outputs:
@@ -566,22 +575,22 @@ def main():
         with open(applied_profile_path, "xb") as handle:
             tifffile.imwrite(handle, flat_field, photometric="minisblack", metadata={"axes": "YX"})
         print(f"Applied flat field saved: {applied_profile_path}")
-    if ref_canvas_config is not None:
+    if args.canvas_mode != "joint":
+        canvas = {
+            "canvas_mode": args.canvas_mode,
+            "canvas_origin_yx": canvas_origin,
+            "canvas_shape_yx": canvas_shape,
+            "rotate90": rotate90,
+            "round_name": args.round_name,
+            "joint_summary": os.path.abspath(args.tile_transform_json),
+        }
+        if ref_canvas_config is not None:
+            canvas["ref_tile_config"] = os.path.abspath(ref_canvas_config)
+        else:
+            canvas["tile_config"] = os.path.abspath(args.config_file)
         with open(canvas_path, "x") as handle:
-            json.dump(
-                {
-                    "canvas_mode": "ref",
-                    "canvas_origin_yx": canvas_origin,
-                    "canvas_shape_yx": canvas_shape,
-                    "rotate90": rotate90,
-                    "round_name": args.round_name,
-                    "ref_tile_config": os.path.abspath(ref_canvas_config),
-                    "joint_summary": os.path.abspath(args.tile_transform_json),
-                },
-                handle,
-                indent=2,
-            )
-        print(f"Reference canvas saved: {canvas_path}")
+            json.dump(canvas, handle, indent=2)
+        print(f"Canvas saved: {canvas_path}")
 
     print("\nDirect stitch complete.")
 

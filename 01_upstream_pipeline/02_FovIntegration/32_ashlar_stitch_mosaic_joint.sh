@@ -25,7 +25,8 @@ Options:
   --tile_transform_json NAME   joint summary: per-round transforms and shared canvas
   --flat_field_manifest PATH  CSV with round,channel,profile_tif
   --blend_rounding BOOL       round integer overlap values before assignment
-  --canvas_mode joint|ref     shared canvas (default) or reference-round bounds
+  --canvas_mode joint|ref|round
+                              shared canvas (default), reference bounds, or current-round bounds
   --ref_channel_dir NAME       also stitch this reference-round channel dir ...
   --ref_input_config NAME      ... with this config; both empty = skip
   --seqe_channel_dir_prefix PREFIX  also export the three real seqE channels; empty = skip
@@ -193,9 +194,9 @@ fi
 MOSAIC_ARGS=()
 if [[ "$CANVAS_MODE" != "joint" ]]; then
     MOSAIC_ARGS+=(--canvas_mode "$CANVAS_MODE")
-    if [[ -n "$REF_INPUT_CONFIG" ]]; then
-        MOSAIC_ARGS+=(--ref_canvas_config "${WORK_DIR}/${REF_INPUT_CONFIG}")
-    fi
+fi
+if [[ "$CANVAS_MODE" == "ref" && -n "$REF_INPUT_CONFIG" ]]; then
+    MOSAIC_ARGS+=(--ref_canvas_config "${WORK_DIR}/${REF_INPUT_CONFIG}")
 fi
 if [[ "$BLEND_ROUNDING" == "true" ]]; then
     MOSAIC_ARGS+=(--blend_rounding)

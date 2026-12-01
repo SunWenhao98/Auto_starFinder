@@ -136,6 +136,40 @@ class JointMosaicRenderOptions(unittest.TestCase):
         self.assertEqual(ref.shape, tile_size)
         np.testing.assert_array_equal(ref, joint[4:20, 6:24])
 
+    def test_round_canvas_keeps_moving_coverage_and_shared_coordinate_origin(self):
+        tile_size = (16, 18)
+        positions = [
+            ("Position001.tif", 8.25, 6.75),
+            ("Position002.tif", 32.50, 29.25),
+        ]
+        self.write_config(self.config, positions)
+        for name, value in (("Position001.tif", 31), ("Position002.tif", 99)):
+            volume = np.full((23, *tile_size), value, dtype=np.uint16)
+            volume[22] = value - 10
+            self.write_tile(name, volume)
+        summary_path = self.root / "joint_summary.json"
+        summary_path.write_text(json.dumps({
+            "rotate90": False,
+            "canvas_origin_yx": [0, 0],
+            "canvas_shape_yx": [49, 48],
+            "rounds": {
+                "ref": {"tile_size_yx": list(tile_size)},
+                "IF": {"tile_transform": None, "tile_size_yx": list(tile_size)},
+            },
+        }), encoding="utf-8")
+        self.render(
+            "round", "--tile_transform_json", summary_path, "--canvas_mode", "round",
+            "--slice_indices", "23",
+        )
+        canvas = json.loads((self.root / "round_canvas.json").read_text(encoding="utf-8"))
+        self.assertEqual(canvas["round_name"], "IF")
+        self.assertEqual(canvas["canvas_origin_yx"], [8.25, 6.75])
+        self.assertEqual(canvas["canvas_shape_yx"], [41, 41])
+        for name, value in (("round_2d.ome.tif", 99), ("round_z023_2d.ome.tif", 89)):
+            image = tifffile.imread(self.root / name)
+            self.assertEqual(image.shape, (41, 41))
+            self.assertEqual(image[30, 30], value)
+
     def test_rounding_changes_only_noninteger_overlap_values(self):
         self.write_config(self.config, [
             ("Position001.tif", 0, 0),

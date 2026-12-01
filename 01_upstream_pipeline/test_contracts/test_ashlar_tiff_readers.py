@@ -6,6 +6,8 @@ single-channel YX images and ZYX page stacks, including generic page metadata.
 
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -105,6 +107,45 @@ class AshlarTiffReaderContracts(unittest.TestCase):
                     np.testing.assert_array_equal(
                         reader.read(0, channel), np.rot90(expected, k=-1),
                     )
+
+    def test_initial_render_uses_saved_full_precision_xy_by_fov(self):
+        self.config.write_text(
+            "dim = 3\n"
+            "Position001.tif; ; (0, 0, 0)\n"
+            "Position002.tif; ; (24, 0, 0)\n"
+        )
+        coordinates = self.work / "round001_coordinates.csv"
+        saved_xy = "filename,global_y,global_x\nPosition002.tif,0,32.002\nPosition001.tif,0,0\n"
+        coordinates.write_text(saved_xy)
+        registered = self.work / "TileConfiguration.registered.txt"
+        registered.write_text("previous registered coordinates\n")
+        for fov, level in ((1, 10), (2, 100)):
+            stack = (np.arange(24, dtype=np.uint16) + level)[:, None, None]
+            tifffile.imwrite(
+                self.work / f"Position{fov:03d}.tif",
+                np.broadcast_to(stack, (24, 32, 32)).copy(),
+                photometric="minisblack", metadata={"axes": "ZYX"},
+            )
+
+        prefix = self.work / "stitching_results/round001"
+        result = subprocess.run(
+            [
+                sys.executable, ROOT / "p22_ashlar_stitch_initial.py",
+                "--input_dir", self.work, "--config_file", self.config,
+                "--render_coordinates", coordinates, "--output_image_prefix", prefix,
+                "--slice_indices", "23",
+            ],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(coordinates.read_text(), saved_xy)
+        self.assertEqual(registered.read_text(), "previous registered coordinates\n")
+        self.assertEqual(list(self.work.glob("*edge_alignment.csv")), [])
+        for suffix, z_index in (("_2d.ome.tif", 23), ("_z023_2d.ome.tif", 22)):
+            output = tifffile.imread(f"{prefix}{suffix}").squeeze()
+            self.assertEqual(output.shape, (32, 65))
+            self.assertEqual(output[16, 16], 10 + z_index)
+            self.assertEqual(output[16, 48], 100 + z_index)
 
 
 if __name__ == "__main__":
