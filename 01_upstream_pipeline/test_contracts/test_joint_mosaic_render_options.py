@@ -1,5 +1,6 @@
 """Synthetic numeric contracts for the opt-in joint mosaic render modes."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,13 @@ RUNNER = (
     / "02_FovIntegration"
     / "p32_ashlar_stitch_mosaic_joint.py"
 )
+
+
+def load_script(filename):
+    spec = importlib.util.spec_from_file_location(Path(filename).stem, RUNNER.parent / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class JointMosaicRenderOptions(unittest.TestCase):
@@ -186,6 +194,85 @@ class JointMosaicRenderOptions(unittest.TestCase):
         np.testing.assert_array_equal(difference[:, 16:], 0)
         self.assertEqual(difference.min(), 0)
         self.assertEqual(difference.max(), 1)
+
+    def test_zero_safe_blend_keeps_measured_zeros_outside_the_overlap(self):
+        self.write_config(self.config, [
+            ("Position001.tif", 0, 0),
+            ("Position002.tif", 0, 8),
+        ])
+        yy, xx = np.indices((16, 16))
+        for dtype, scale in ((np.uint8, 1), (np.uint16, 1000)):
+            with self.subTest(dtype=np.dtype(dtype).name):
+                sparse = np.where((yy + xx) % 2 == 0, 0, 60 * scale).astype(dtype)
+                self.write_tile("Position001.tif", np.full((16, 16), 40 * scale, dtype=dtype))
+                self.write_tile("Position002.tif", sparse)
+                name = np.dtype(dtype).name
+                self.render(f"native_{name}")
+                self.render(f"safe_{name}", "--zero_safe_blend", "--blend_rounding")
+                native = tifffile.imread(self.root / f"native_{name}_2d.ome.tif")
+                safe = tifffile.imread(self.root / f"safe_{name}_2d.ome.tif")
+                # Every pixel of the sparse tile touches a 0, so Ashlar keeps the empty canvas.
+                self.assertEqual(native[:, 16:].max(), 0)
+                self.assertEqual(safe.dtype, dtype)
+                np.testing.assert_array_equal(safe[:, 16:], sparse[:, 8:])
+                np.testing.assert_array_equal(safe[:, :8], 40 * scale)
+
+    def test_zero_safe_blend_matches_ashlar_where_tiles_have_no_zeros(self):
+        # Without zeros Ashlar's "0 = no data" rule never fires, so the covered-pixel record
+        # must give its rounded blend exactly, sub-pixel shifts and the 4-tile corner included.
+        positions = [
+            ("Position001.tif", 0.0, 0.0),
+            ("Position002.tif", 0.5, 11.25),
+            ("Position003.tif", 11.75, 0.25),
+            ("Position004.tif", 11.5, 11.5),
+        ]
+        self.write_config(self.config, positions)
+        for dtype, scale in ((np.uint8, 1), (np.uint16, 250)):
+            name = np.dtype(dtype).name
+            with self.subTest(dtype=name):
+                for index, (tile, _, _) in enumerate(positions):
+                    self.write_tile(tile, np.full((16, 16), (60 + 50 * index) * scale, dtype=dtype))
+                self.render(f"ashlar_{name}", "--blend_rounding")
+                self.render(f"covered_{name}", "--zero_safe_blend")
+                ashlar = tifffile.imread(self.root / f"ashlar_{name}_2d.ome.tif")
+                covered = tifffile.imread(self.root / f"covered_{name}_2d.ome.tif")
+                self.assertEqual(covered.dtype, dtype)
+                np.testing.assert_array_equal(covered, ashlar)
+                # The first overlap ramps between tiles 1 and 2 instead of taking either one.
+                overlap = ashlar[2:10, 12:16]
+                self.assertTrue(((overlap > 60 * scale) & (overlap < 110 * scale)).any())
+
+    def test_zero_safe_blend_fills_the_rotated_tile_border(self):
+        self.write_config(self.config, [("Position001.tif", 0, 0)])
+        self.write_tile("Position001.tif", np.full((24, 24), 100, dtype=np.uint8))
+        angle = np.radians(2.0)
+        summary_path = self.root / "joint_summary.json"
+        summary_path.write_text(json.dumps({
+            "rotate90": False,
+            "canvas_origin_yx": [0, 0],
+            "canvas_shape_yx": [24, 24],
+            "rounds": {"IF": {"tile_transform": {"complex_a": [np.cos(angle), np.sin(angle)]}}},
+        }), encoding="utf-8")
+        self.render("zero_border", "--tile_transform_json", summary_path)
+        self.render("filled_border", "--tile_transform_json", summary_path, "--zero_safe_blend")
+        zero_border = tifffile.imread(self.root / "zero_border_2d.ome.tif")
+        self.assertEqual(set(np.unique(zero_border)), {0, 100})
+        np.testing.assert_array_equal(tifffile.imread(self.root / "filled_border_2d.ome.tif"), 100)
+
+    def test_resampling_and_dtype_conversion_round_to_the_nearest_value(self):
+        joint = load_script("p31_ashlar_stitch_joint.py")
+        mosaic = load_script("p32_ashlar_stitch_mosaic_joint.py")
+        a = 1.0001 * np.exp(1j * np.radians(2.0))
+        pixels = (np.indices((24, 24)).sum(axis=0) * 5 + 3).astype(np.uint8)
+        exact = joint.resample_tile(pixels.astype(np.float32), a)
+        self.assertTrue((np.floor(exact) != np.rint(exact)).any())
+        np.testing.assert_array_equal(joint.resample_tile(pixels, a), np.rint(exact))
+        self.assertTrue((exact == 0).any())
+        self.assertGreater(joint.resample_tile(pixels, a, fill="nearest").min(), 0)
+        np.testing.assert_array_equal(
+            mosaic.convert_dtype(np.array([128, 129, 385, 386], dtype=np.uint16), "uint8"),
+            [0, 1, 1, 2],
+        )
 
 
 if __name__ == "__main__":

@@ -531,6 +531,7 @@ STEP_SPECS = {
             ("ashlar_joint_mosaic_seqe_input_config", "--seqe_input_config"),
             ("ashlar_joint_mosaic_flat_field_manifest", "--flat_field_manifest"),
             ("ashlar_joint_mosaic_blend_rounding", "--blend_rounding"),
+            ("ashlar_joint_mosaic_zero_safe_blend", "--zero_safe_blend"),
             ("ashlar_joint_mosaic_canvas_mode", "--canvas_mode"),
         ),
     ),

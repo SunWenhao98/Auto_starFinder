@@ -76,6 +76,15 @@ def build_parser():
         help="Round Ashlar's blended values before writing an integer mosaic.",
     )
     parser.add_argument(
+        "--zero_safe_blend",
+        action="store_true",
+        help=(
+            "Blend with a record of the pixels earlier tiles covered instead of Ashlar's "
+            "rule that 0 means no data, so measured zeros stay data; the blend is rounded "
+            "and the rotated tile border is filled from the nearest pixel."
+        ),
+    )
+    parser.add_argument(
         "--canvas_mode",
         choices=["joint", "ref", "round"],
         default="joint",
@@ -92,6 +101,7 @@ if any(arg in {"-h", "--help"} for arg in sys.argv[1:]):
     build_parser().parse_args()
 
 import numpy as np
+import scipy.ndimage
 import tifffile
 from ashlar import reg, utils
 from ashlar.reg import Mosaic, PyramidWriter
@@ -112,8 +122,11 @@ def parse_slice_indices(spec):
     return indices
 
 
-def build_tile_transform(tf):
-    """Build the same per-tile resampling operation used by the joint solver."""
+def build_tile_transform(tf, fill="zero"):
+    """Build the same per-tile resampling operation used by the joint solver.
+
+    fill is p31.resample_tile's choice for the border the rotation leaves without data.
+    """
     if tf is None:
         return None
     spec = importlib.util.spec_from_file_location(
@@ -125,31 +138,29 @@ def build_tile_transform(tf):
     joint = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(joint)
     a = complex(*tf["complex_a"])
-    return lambda img: joint.resample_tile(img, a)
+    return lambda img: joint.resample_tile(img, a, fill=fill)
+
+
+def _rescale_rounded(image, dtype):
+    """Rescale to the full range of an unsigned dtype, rounding to the nearest value."""
+    top = np.iinfo(dtype).max
+    if np.issubdtype(image.dtype, np.integer):
+        scaled = image.astype(np.float32) / np.iinfo(image.dtype).max * top
+    else:
+        scaled = np.clip(image, 0, 1).astype(np.float32) * top
+    np.rint(scaled, out=scaled)
+    np.clip(scaled, 0, top, out=scaled)
+    return scaled.astype(dtype)
 
 
 def convert_dtype(image, output_format):
     output_format = output_format.lower()
     if output_format == "preserve":
         return image
-    if output_format == "uint8":
-        if image.dtype == np.uint8:
+    if output_format in ("uint8", "uint16"):
+        if image.dtype == np.dtype(output_format):
             return image
-        if np.issubdtype(image.dtype, np.integer):
-            info = np.iinfo(image.dtype)
-            return np.clip(image.astype(np.float32) / info.max * 255, 0, 255).astype(
-                np.uint8
-            )
-        return (np.clip(image, 0, 1) * 255).astype(np.uint8)
-    if output_format == "uint16":
-        if image.dtype == np.uint16:
-            return image
-        if np.issubdtype(image.dtype, np.integer):
-            info = np.iinfo(image.dtype)
-            return np.clip(
-                image.astype(np.float32) / info.max * 65535, 0, 65535
-            ).astype(np.uint16)
-        return (np.clip(image, 0, 1) * 65535).astype(np.uint16)
+        return _rescale_rounded(image, np.dtype(output_format))
     raise ValueError(f"Unsupported output_format: {output_format}")
 
 
@@ -164,6 +175,97 @@ def blend_rounded(target, image):
     if np.issubdtype(target.dtype, np.integer):
         return np.rint(blended)
     return blended
+
+
+def feather_blend(target, image, covered):
+    """Ashlar's linear blend, told which canvas pixels earlier tiles have covered.
+
+    The weights are those of utils.pastefunc_blend: the deeper a pixel lies in the covered
+    part, the more it keeps the canvas. Ashlar takes the canvas pixels that are not 0 as
+    covered and keeps the canvas wherever the tile is 0, a stopgap for the zero border
+    rotation leaves (its FIXME asks for a mask from the tile boundaries). With `covered`
+    as the mask, a 0 in the canvas or the tile is a measured value.
+    """
+    dist = scipy.ndimage.distance_transform_cdt(covered)
+    dmax = dist.max()
+    # As in ashlar: nothing covered takes the tile, all covered (-1 everywhere) keeps the canvas.
+    alpha = 0.0 if dmax == 0 else dist / dmax
+    return target * alpha + image * (1 - alpha)
+
+
+def paste_covered(canvas, covered, image, position):
+    """Paste one tile as utils.paste does, blending with feather_blend and updating `covered`.
+
+    The placement is ashlar's: whole-pixel offset, clipping to the canvas, the spline shift
+    by the fractional offset and dropping the row or column that shift darkens. Integer
+    canvases get the blend rounded to the nearest value.
+    """
+    position = np.asarray(position, dtype=float)
+    if np.any(position >= canvas.shape[:2]) or np.any(position + image.shape[:2] < 0):
+        return
+    fraction, whole = np.modf(position)
+    y, x = whole.astype(int)
+    if y < 0:
+        image, y = image[-y:], 0
+    if x < 0:
+        image, x = image[:, -x:], 0
+    image = image[: canvas.shape[0] - y, : canvas.shape[1] - x]
+    region = np.s_[y : y + image.shape[0], x : x + image.shape[1]]
+    target, done = canvas[region], covered[region]
+    if fraction.any():
+        image = scipy.ndimage.shift(image, fraction)
+        keep = tuple(slice(1 if f > 0 else None, -1 if f < 0 else None) for f in fraction)
+        image, target, done = image[keep], target[keep], done[keep]
+    if not np.all(image.shape):
+        return
+    if np.issubdtype(image.dtype, np.floating):
+        np.clip(image, 0, 1, out=image)
+    image = utils.dtype_convert(image, canvas.dtype)
+    blended = feather_blend(target, image, done)
+    if np.issubdtype(canvas.dtype, np.integer):
+        np.rint(blended, out=blended)
+    target[...] = blended
+    done[...] = True
+
+
+class BlendMosaic(Mosaic):
+    """Mosaic that pastes with a chosen blend; runs on stock ashlar 1.19.
+
+    Stock ashlar always pastes with utils.pastefunc_blend. pastefunc puts another function of
+    that form in its place (blend_rounded for --blend_rounding). zero_safe pastes with
+    paste_covered instead and records the pixels tiles have covered (one byte per canvas
+    pixel), so 0 in a tile is a measured value, not "no tile here".
+    """
+
+    def __init__(
+        self, aligner, shape, pastefunc=utils.pastefunc_blend, zero_safe=False, verbose=False
+    ):
+        super().__init__(aligner=aligner, shape=shape, verbose=verbose)
+        self.pastefunc = pastefunc
+        self.zero_safe = zero_safe
+
+    def assemble_channel(self, channel, out=None):
+        if out is None:
+            out = np.zeros(self.shape, self.dtype)
+        elif out.shape != self.shape:
+            raise ValueError(
+                f"out array shape {out.shape} does not match Mosaic shape {self.shape}"
+            )
+        covered = np.zeros(self.shape, bool) if self.zero_safe else None
+        num_tiles = len(self.aligner.positions)
+        for si, position in enumerate(self.aligner.positions):
+            if self.verbose:
+                sys.stdout.write(f"\r        merging tile {si + 1}/{num_tiles}")
+                sys.stdout.flush()
+            img = self.aligner.reader.read(c=channel, series=si)
+            img = self.correct_illumination(img, channel)
+            if self.zero_safe:
+                paste_covered(out, covered, img, position)
+            else:
+                utils.paste(out, img, position, func=self.pastefunc)
+        if self.verbose:
+            print()
+        return out
 
 
 def _replace_channel_path(fname, channel_from, channel_to):
@@ -430,7 +532,9 @@ def main():
         canvas_origin = origin.tolist()
         canvas_shape = np.ceil(positions.max(axis=0) - origin + tile_size).astype(int).tolist()
         summary_mode = "joint summary; current-round canvas"
-    tile_transform = build_tile_transform(transform_spec)
+    tile_transform = build_tile_transform(
+        transform_spec, fill="nearest" if args.zero_safe_blend else "zero"
+    )
 
     path_2d = f"{args.output_image_prefix}_2d.ome.tif"
     path_3d = f"{args.output_image_prefix}_3d.ome.tif"
@@ -472,7 +576,13 @@ def main():
             f"Flat-field sensor YX: {flat_field.shape}, "
             f"correction gain min/max: {1 / flat_field.max():.4g}/{1 / flat_field.min():.4g}"
         )
-    blend_options = {"pastefunc": blend_rounded} if args.blend_rounding else {}
+
+    def build_mosaic(aligner):
+        if args.zero_safe_blend:
+            return BlendMosaic(aligner, aligner.mosaic_shape, zero_safe=True, verbose=True)
+        if args.blend_rounding:
+            return BlendMosaic(aligner, aligner.mosaic_shape, blend_rounded, verbose=True)
+        return Mosaic(aligner=aligner, shape=aligner.mosaic_shape, verbose=True)
 
     channel_info = ""
     if args.channel_from and args.channel_to:
@@ -485,6 +595,7 @@ def main():
     print(f"Summary mode: {summary_mode}")
     print(f"Rotate90: {rotate90}")
     print(f"Blend rounding: {args.blend_rounding}")
+    print(f"Zero-safe blend: {args.zero_safe_blend}")
     if canvas_origin is not None:
         print(f"Canvas origin (Y, X): {canvas_origin}")
         print(f"Canvas shape (Y, X): {canvas_shape}")
@@ -507,9 +618,7 @@ def main():
     )
     aligner_2d = DirectAligner(reader_2d, canvas_origin, canvas_shape)
 
-    mosaic_2d = Mosaic(
-        aligner=aligner_2d, shape=aligner_2d.mosaic_shape, verbose=True, **blend_options
-    )
+    mosaic_2d = build_mosaic(aligner_2d)
     writer_2d = PyramidWriter(
         mosaics=[mosaic_2d], path=path_2d, scale=2, tile_size=1024, verbose=True
     )
@@ -533,9 +642,7 @@ def main():
         )
         aligner_slice = DirectAligner(reader_slice, canvas_origin, canvas_shape)
 
-        mosaic_slice = Mosaic(
-            aligner=aligner_slice, shape=aligner_slice.mosaic_shape, verbose=True, **blend_options
-        )
+        mosaic_slice = build_mosaic(aligner_slice)
         writer_slice = PyramidWriter(
             mosaics=[mosaic_slice],
             path=path_slice,
@@ -562,9 +669,7 @@ def main():
         )
         aligner_3d = DirectAligner(reader_3d, canvas_origin, canvas_shape)
 
-        mosaic_3d = Mosaic(
-            aligner=aligner_3d, shape=aligner_3d.mosaic_shape, verbose=True, **blend_options
-        )
+        mosaic_3d = build_mosaic(aligner_3d)
         writer_3d = PyramidWriter(
             mosaics=[mosaic_3d], path=path_3d, scale=2, tile_size=1024, verbose=True
         )

@@ -40,11 +40,17 @@ def tile_transform_matrix(a):
     return fwd, np.linalg.inv(fwd)
 
 
-def resample_tile(img, a):
+RESAMPLE_FILL_MODES = {"zero": "constant", "nearest": "nearest"}
+
+
+def resample_tile(img, a, fill="zero"):
     """Resample a tile so that its content is mapped by z -> a*z about the tile centre.
 
-    Pixels with no source data are set to 0: ashlar's mosaic blending keeps the
-    existing mosaic wherever a tile is 0, which is how it supports rotated tiles.
+    The rotation leaves a thin border with no source data. fill="zero" sets it to 0:
+    ashlar's mosaic blending keeps the existing mosaic wherever a tile is 0, which is
+    how it supports rotated tiles. fill="nearest" copies the nearest edge pixel there
+    instead, for a blend that treats 0 as data (p32 --zero_safe_blend).
+    Integer tiles are rounded to the nearest value, not truncated.
     """
     _, inv = tile_transform_matrix(a)
     centre = (np.array(img.shape) - 1) / 2.0
@@ -53,9 +59,13 @@ def resample_tile(img, a):
         inv,
         offset=centre - inv @ centre,
         order=1,
-        mode="constant",
+        mode=RESAMPLE_FILL_MODES[fill],
         cval=0.0,
     )
+    if np.issubdtype(img.dtype, np.integer):
+        limits = np.iinfo(img.dtype)
+        np.rint(out, out=out)
+        np.clip(out, limits.min, limits.max, out=out)
     return out.astype(img.dtype)
 
 

@@ -25,6 +25,7 @@ Options:
   --tile_transform_json NAME   joint summary: per-round transforms and shared canvas
   --flat_field_manifest PATH  CSV with round,channel,profile_tif
   --blend_rounding BOOL       round integer overlap values before assignment
+  --zero_safe_blend BOOL      keep measured zeros as data while blending (rounded)
   --canvas_mode joint|ref|round
                               shared canvas (default), reference bounds, or current-round bounds
   --ref_channel_dir NAME       also stitch this reference-round channel dir ...
@@ -70,6 +71,7 @@ SLICE_INDICES=""
 TILE_TRANSFORM_JSON=""
 FLAT_FIELD_MANIFEST=""
 BLEND_ROUNDING="false"
+ZERO_SAFE_BLEND="false"
 CANVAS_MODE="joint"
 REF_CHANNEL_DIR=""
 REF_INPUT_CONFIG=""
@@ -97,6 +99,7 @@ while [[ $# -gt 0 ]]; do
         --tile_transform_json) TILE_TRANSFORM_JSON="$2"; shift 2 ;;
         --flat_field_manifest) FLAT_FIELD_MANIFEST="$2"; shift 2 ;;
         --blend_rounding) BLEND_ROUNDING="$2"; shift 2 ;;
+        --zero_safe_blend) ZERO_SAFE_BLEND="$2"; shift 2 ;;
         --canvas_mode) CANVAS_MODE="$2"; shift 2 ;;
         --ref_channel_dir) REF_CHANNEL_DIR="$2"; shift 2 ;;
         --ref_input_config) REF_INPUT_CONFIG="$2"; shift 2 ;;
@@ -172,6 +175,7 @@ echo "[PARAM] SLICE_INDICES=${SLICE_INDICES}"
 echo "[PARAM] TILE_TRANSFORM_JSON=${TILE_TRANSFORM_JSON}"
 echo "[PARAM] FLAT_FIELD_MANIFEST=${FLAT_FIELD_MANIFEST}"
 echo "[PARAM] BLEND_ROUNDING=${BLEND_ROUNDING}"
+echo "[PARAM] ZERO_SAFE_BLEND=${ZERO_SAFE_BLEND}"
 echo "[PARAM] CANVAS_MODE=${CANVAS_MODE}"
 echo "[PARAM] REF_CHANNEL_DIR=${REF_CHANNEL_DIR}"
 echo "[PARAM] REF_INPUT_CONFIG=${REF_INPUT_CONFIG}"
@@ -200,6 +204,9 @@ if [[ "$CANVAS_MODE" == "ref" && -n "$REF_INPUT_CONFIG" ]]; then
 fi
 if [[ "$BLEND_ROUNDING" == "true" ]]; then
     MOSAIC_ARGS+=(--blend_rounding)
+fi
+if [[ "$ZERO_SAFE_BLEND" == "true" ]]; then
+    MOSAIC_ARGS+=(--zero_safe_blend)
 fi
 if [[ "$ROTATE_IMAGES" == "true" ]]; then
     MOSAIC_ARGS+=(--rotate90)

@@ -68,7 +68,7 @@ def wrapper_runtime(tmp_path: Path) -> tuple[Path, list[str], dict[str, str]]:
         index = 0
         while index < len(argv):
             flag = argv[index]
-            if flag in ("--rotate90", "--rotate_positions", "--blend_rounding"):
+            if flag in ("--rotate90", "--rotate_positions", "--blend_rounding", "--zero_safe_blend"):
                 options[flag] = True
                 index += 1
             else:
@@ -438,7 +438,7 @@ def test_joint_mosaic_uses_round_specific_flat_field_and_shared_options(wrapper_
         ["--channel_mode", "LeicaIF", "--input_config", "joint_IF.txt",
          "--ref_channel_dir", "ref/raw-refDAPI", "--ref_input_config", "joint_ref.txt",
          "--seqe_channel_dir_prefix", "seqE/raw-", "--flat_field_manifest", manifest.name,
-         "--blend_rounding", "true", "--canvas_mode", "ref",
+         "--blend_rounding", "true", "--zero_safe_blend", "true", "--canvas_mode", "ref",
          "--tile_transform_json", "joint_ref-IF_summary.json"],
         environment,
     )
@@ -447,7 +447,10 @@ def test_joint_mosaic_uses_round_specific_flat_field_and_shared_options(wrapper_
     corrected = {call["--round_name"]: call["--flat_field"] for call in calls if "--flat_field" in call}
     assert len(calls) == 8
     assert corrected == {"IF": str(work_dir / "IF field.tif"), "seqE": str(work_dir / "seqE field.tif")}
-    assert all(call["--blend_rounding"] and call["--canvas_mode"] == "ref" for call in calls)
+    assert all(
+        call["--blend_rounding"] and call["--zero_safe_blend"] and call["--canvas_mode"] == "ref"
+        for call in calls
+    )
     assert {call["--ref_canvas_config"] for call in calls} == {str(work_dir / "joint_ref.txt")}
 
 
