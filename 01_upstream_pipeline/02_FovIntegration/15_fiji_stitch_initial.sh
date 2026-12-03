@@ -11,11 +11,10 @@ set -euo pipefail
 
 print_usage() {
     cat <<'USAGE'
-Usage: 15_fiji_stitch_initial.sh --project_root PATH --project_name NAME --reg_dir_suffix NAME --stitching_workdir NAME --source_channel NAME (--input_config NAME --output_config NAME | --render_config NAME) [options]
+Usage: 15_fiji_stitch_initial.sh --project_root PATH --project_name NAME --reg_dir_suffix NAME --stitching_workdir NAME --source_channel NAME --input_config NAME --output_config NAME [options]
 
 Options:
   --output_name NAME
-  --render_config NAME  Fuse using an existing round-local registered config and fixed XY.
   --stitch_result_workdir PATH  Write final TIFFs directly to this registration-relative path.
   --regression_threshold FLOAT
   --max_avg_displacement_threshold FLOAT
@@ -62,8 +61,6 @@ STITCH_RESULT_WORKDIR=""
 SOURCE_CHANNEL=""
 INPUT_CONFIG=""
 OUTPUT_CONFIG=""
-RENDER_CONFIG=""
-RENDER_LAYOUT_FILE=""
 OUTPUT_NAME=""
 REGRESSION_THRESHOLD="0.30"
 MAX_AVG_DISPLACEMENT_THRESHOLD="2.50"
@@ -89,7 +86,6 @@ while [[ $# -gt 0 ]]; do
         --source_channel) SOURCE_CHANNEL="$2"; shift 2 ;;
         --input_config) INPUT_CONFIG="$2"; shift 2 ;;
         --output_config) OUTPUT_CONFIG="$2"; shift 2 ;;
-        --render_config) RENDER_CONFIG="$2"; shift 2 ;;
         --output_name) OUTPUT_NAME="$2"; shift 2 ;;
         --regression_threshold) REGRESSION_THRESHOLD="$2"; shift 2 ;;
         --max_avg_displacement_threshold) MAX_AVG_DISPLACEMENT_THRESHOLD="$2"; shift 2 ;;
@@ -127,20 +123,12 @@ finish() {
     echo "结束时间: ${end_time_text}"
     echo "运行时间: $((end_time - START_TIME)) seconds"
     echo "STATUS: ${status} | SLURM_JOB_NAME=${SLURM_JOB_NAME:-N/A}"
-    if [[ -n "$RENDER_LAYOUT_FILE" ]]; then
-        rm -f -- "$RENDER_LAYOUT_FILE"
-    fi
 }
 trap finish EXIT
 
-for value in PROJECT_ROOT PROJECT_NAME REG_DIR_SUFFIX SCRIPT_DIR FIJI_DIR STITCHING_WORKDIR SOURCE_CHANNEL; do
+for value in PROJECT_ROOT PROJECT_NAME REG_DIR_SUFFIX SCRIPT_DIR FIJI_DIR STITCHING_WORKDIR SOURCE_CHANNEL INPUT_CONFIG OUTPUT_CONFIG; do
     [[ -n "${!value}" ]] || { echo "Error: ${value} is required" >&2; exit 1; }
 done
-if [[ -z "$RENDER_CONFIG" ]]; then
-    for value in INPUT_CONFIG OUTPUT_CONFIG; do
-        [[ -n "${!value}" ]] || { echo "Error: ${value} is required" >&2; exit 1; }
-    done
-fi
 [[ -n "$OUTPUT_NAME" ]] || OUTPUT_NAME="stitched_${SOURCE_CHANNEL}"
 FIJI_EXECUTABLE="${FIJI_DIR}/ImageJ-linux64"
 
@@ -155,10 +143,6 @@ INPUT_CONFIG_FILE="${WORK_DIR}/${INPUT_CONFIG}"
 CHANNEL_LAYOUT_FILE="${INPUT_DIR}/${LAYOUT_FILE}"
 CHANNEL_REGISTERED_CONFIG="${INPUT_DIR}/${LAYOUT_FILE%.txt}.registered.txt"
 OUTPUT_CONFIG_FILE="${WORK_DIR}/${OUTPUT_CONFIG}"
-if [[ -n "$RENDER_CONFIG" ]]; then
-    STITCH_PATTERN="Positions_from_file_mosaic"
-    RENDER_CONFIG_FILE="${WORK_DIR}/${RENDER_CONFIG}"
-fi
 OUTPUT_DIRECTORY="$INPUT_DIR"
 if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
     OUTPUT_DIRECTORY="${REG_ROOT}/${STITCH_RESULT_WORKDIR}"
@@ -196,7 +180,6 @@ echo "[PARAM] WORK_DIR=${WORK_DIR}"
 echo "[PARAM] SOURCE_CHANNEL=${SOURCE_CHANNEL}"
 echo "[PARAM] INPUT_CONFIG=${INPUT_CONFIG}"
 echo "[PARAM] OUTPUT_CONFIG=${OUTPUT_CONFIG}"
-echo "[PARAM] RENDER_CONFIG=${RENDER_CONFIG}"
 echo "[MODE] STITCH_PATTERN=${STITCH_PATTERN}"
 echo "[MODE] LAYOUT_FILE=${LAYOUT_FILE}"
 echo "[PARAM] OUTPUT_NAME=${OUTPUT_NAME}"
@@ -231,13 +214,9 @@ fi
 echo "[PATH] BSH_FILE=${BSH_FILE}"
 echo "[PATH] FIJI_DIR=${FIJI_DIR}"
 echo "[PATH] FIJI_EXECUTABLE=${FIJI_EXECUTABLE}"
-if [[ -n "$RENDER_CONFIG" ]]; then
-    echo "[PATH] RENDER_CONFIG_FILE=${RENDER_CONFIG_FILE}"
-else
-    echo "[COPY] ${INPUT_CONFIG_FILE} -> ${CHANNEL_LAYOUT_FILE}"
-    echo "[COPY] ${CHANNEL_REGISTERED_CONFIG} -> ${OUTPUT_CONFIG_FILE}"
-fi
+echo "[COPY] ${INPUT_CONFIG_FILE} -> ${CHANNEL_LAYOUT_FILE}"
 echo "[COMMAND] ${FIJI_EXECUTABLE} --headless --console ${BSH_FILE}"
+echo "[COPY] ${CHANNEL_REGISTERED_CONFIG} -> ${OUTPUT_CONFIG_FILE}"
 
 if [[ "$DRY_RUN" == "true" ]]; then
     FINAL_STATUS="DRY_RUN_DONE"
@@ -247,17 +226,11 @@ fi
 [[ -d "$FIJI_DIR" ]] || { echo "Error: Fiji directory not found: $FIJI_DIR" >&2; exit 1; }
 [[ -x "$FIJI_EXECUTABLE" ]] || { echo "Error: Fiji executable not found or not executable: $FIJI_EXECUTABLE" >&2; exit 1; }
 
-if [[ -n "$STITCH_RESULT_WORKDIR" || -n "$RENDER_CONFIG" ]]; then
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
     # The result directory may already hold other rounds or channels.
     output_files=("$EXPECTED_OUTPUT_FILE")
     if [[ -n "$MAIN_Z" ]]; then
         output_files+=("$EXPECTED_MAIN_FILE")
-    fi
-    if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
-        output_files+=("$STITCHED_OUTPUT_FILE")
-        if [[ -n "$MAIN_Z" ]]; then
-            output_files+=("$STITCHED_MAIN_FILE")
-        fi
     fi
     for path in "${output_files[@]}"; do
         if [[ -e "$path" || -L "$path" ]]; then
@@ -268,15 +241,7 @@ if [[ -n "$STITCH_RESULT_WORKDIR" || -n "$RENDER_CONFIG" ]]; then
     mkdir -p "$OUTPUT_DIRECTORY"
 fi
 
-if [[ -n "$RENDER_CONFIG" ]]; then
-    RENDER_LAYOUT_FILE=$(mktemp --suffix=.txt "${INPUT_DIR}/TileConfiguration.render.XXXXXX")
-    LAYOUT_FILE="${RENDER_LAYOUT_FILE##*/}"
-    # Preserve the stored XY and reset the axial coordinate in this Fiji working layout.
-    sed -E '/^[[:blank:]]*#/b; s/^(([^;]*;){2}[[:blank:]]*\([^,()]+,[^,()]+,[[:blank:]]*)[^,()[:space:]]+([[:blank:]]*\).*)$/\10\3/' \
-        "$RENDER_CONFIG_FILE" > "$RENDER_LAYOUT_FILE"
-else
-    cp "$INPUT_CONFIG_FILE" "$CHANNEL_LAYOUT_FILE"
-fi
+cp "$INPUT_CONFIG_FILE" "$CHANNEL_LAYOUT_FILE"
 export INPUT_DIR OUTPUT_NAME STITCH_PATTERN
 export LAYOUT_FILE
 export REGRESSION_THRESHOLD MAX_AVG_DISPLACEMENT_THRESHOLD
@@ -286,11 +251,9 @@ export SUBPIXEL_ACCURACY COMPUTATION_PARAMETERS IMAGE_OUTPUT OUTPUT_DIRECTORY SA
 
 [[ -s "$EXPECTED_OUTPUT_FILE" ]] || { echo "Error: Fiji output missing: $EXPECTED_OUTPUT_FILE" >&2; exit 1; }
 [[ -z "$MAIN_Z" || -s "$EXPECTED_MAIN_FILE" ]] || { echo "Error: Fiji main output missing: $EXPECTED_MAIN_FILE" >&2; exit 1; }
-if [[ -z "$RENDER_CONFIG" ]]; then
-    [[ -s "$CHANNEL_REGISTERED_CONFIG" ]] || { echo "Error: registered config missing or empty: $CHANNEL_REGISTERED_CONFIG" >&2; exit 1; }
-    cp "$CHANNEL_REGISTERED_CONFIG" "$OUTPUT_CONFIG_FILE"
-    [[ -s "$OUTPUT_CONFIG_FILE" ]] || { echo "Error: copied config missing or empty: $OUTPUT_CONFIG_FILE" >&2; exit 1; }
-fi
+[[ -s "$CHANNEL_REGISTERED_CONFIG" ]] || { echo "Error: registered config missing or empty: $CHANNEL_REGISTERED_CONFIG" >&2; exit 1; }
+cp "$CHANNEL_REGISTERED_CONFIG" "$OUTPUT_CONFIG_FILE"
+[[ -s "$OUTPUT_CONFIG_FILE" ]] || { echo "Error: copied config missing or empty: $OUTPUT_CONFIG_FILE" >&2; exit 1; }
 if [[ -z "$STITCH_RESULT_WORKDIR" ]]; then
     mkdir -p "$STITCHED_DIR"
     cp -f -- "$EXPECTED_OUTPUT_FILE" "$STITCHED_OUTPUT_FILE"

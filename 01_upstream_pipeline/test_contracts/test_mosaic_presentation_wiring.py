@@ -1,4 +1,4 @@
-"""Submission wiring for a route B application followed by mosaic display."""
+"""Submission wiring for mosaic registration, flat-field estimation, and display."""
 
 import configparser
 from pathlib import Path
@@ -10,6 +10,75 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "removed_option"),
+    [
+        ("15_fiji_stitch_initial.sh", "--render_config"),
+        ("22_ashlar_stitch_initial.sh", "--render_coordinates"),
+    ],
+)
+def test_initial_stitch_rejects_removed_coordinate_reuse_option(wrapper, removed_option):
+    result = subprocess.run(
+        ["bash", str(ROOT / "02_FovIntegration" / wrapper), removed_option, "old", "--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+
+
+def test_generated_joint_mosaic_waits_for_flat_field_estimation(tmp_path):
+    config = configparser.ConfigParser()
+    config.read(ROOT / "batch_config.upstream.ini")
+    for section in config.sections():
+        config.remove_section(section)
+    defaults = config["DEFAULT"]
+    for key in defaults:
+        if key.startswith("run_"):
+            defaults[key] = "false"
+    defaults["samples"] = '{"sample": 1}'
+    defaults["fovIntegration"] = str(ROOT / "02_FovIntegration")
+    defaults["stitch_log"] = str(tmp_path / "stitch logs")
+    manifest = tmp_path / "flat field inputs.csv"
+    profiles = tmp_path / "flat field profiles"
+    config["JOB_JOINT_MOSAIC"] = {
+        "project_name": "sample",
+        "job_suffix": "joint",
+        "regDir_suffix": "_joint",
+        "run_estimate_flat_field": "true",
+        "flat_field_input_manifest": str(manifest),
+        "flat_field_output_dir": str(profiles),
+        "flat_field_sigma": "64",
+        "run_ashlar_joint_mosaic": "true",
+        "ashlar_joint_mosaic_flat_field_manifest": str(profiles / "profiles.csv"),
+    }
+    ini = tmp_path / "config.ini"
+    with ini.open("x") as handle:
+        config.write(handle)
+    generated = tmp_path / "submit.sh"
+    subprocess.run(
+        [
+            sys.executable, str(ROOT / "generator_upstream_pipeline.py"),
+            "--config", str(ini), "--output", str(generated),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(["bash", "-n", str(generated)], check=True)
+    script = generated.read_text()
+    assert script.index("33_estimate_flat_field.sh") < script.index("32_ashlar_stitch_mosaic_joint.sh")
+    assert "logs033_flat_field" in script
+    estimator = script.split("FLAT_FIELD_OUTPUT=$(submit_when_ready ", 1)[1]
+    mosaic = script.split("ASHLAR_JOINT_MOSAIC_OUTPUT=$(submit_when_ready ", 1)[1]
+    estimator_argv = shlex.split(estimator.split(")\n", 1)[0].replace("\\\n", ""))
+    mosaic_argv = shlex.split(mosaic.split(")\n", 1)[0].replace("\\\n", ""))
+    assert estimator_argv[estimator_argv.index("--input_manifest") + 1] == str(manifest)
+    assert estimator_argv[estimator_argv.index("--output_dir") + 1] == str(profiles)
+    assert estimator_argv[estimator_argv.index("--sigma") + 1] == "64"
+    assert mosaic_argv[4] == "${FLAT_FIELD_JOB_ID}"
+    assert mosaic_argv[mosaic_argv.index("--flat_field_manifest") + 1] == str(profiles / "profiles.csv")
 
 
 @pytest.mark.parametrize(

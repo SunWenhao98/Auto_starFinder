@@ -244,10 +244,6 @@ def main():
             "directory containing --config_file so all backends can share it."
         ),
     )
-    parser.add_argument(
-        "--render_coordinates",
-        help="Render from the existing full-precision coordinates CSV without solving alignment.",
-    )
     parser.add_argument("--make_3d", type=str, default="false", help="true/false string")
     parser.add_argument(
         "--rotate90",
@@ -313,12 +309,21 @@ def main():
     slice_indices = parse_slice_indices(args.slice_indices)
     os.makedirs(os.path.dirname(args.output_image_prefix), exist_ok=True)
 
+    diagnostics_dir = os.path.dirname(args.config_file)
+    diagnostics_prefix = os.path.join(
+        diagnostics_dir, os.path.basename(args.output_image_prefix)
+    )
+    os.makedirs(diagnostics_dir, exist_ok=True)
+
+    csv_path = f"{diagnostics_prefix}_coordinates.csv"
+    edge_csv_path = f"{diagnostics_prefix}_edge_alignment.csv"
     path_2d = f"{args.output_image_prefix}_2d.ome.tif"
     path_3d = f"{args.output_image_prefix}_3d.ome.tif"
 
     print(f"Output Prefix: {args.output_image_prefix}")
     print(f"Make 3D: {do_make_3d}")
     print(f"Rotate FOV pixels before alignment and output: {args.rotate90}")
+    print("\n=== Phase 1: Calculating Alignment Coordinates (using 2D MIP) ===")
 
     reader_mip = TiffTxtReader(
         args.input_dir,
@@ -342,69 +347,47 @@ def main():
         max_error=explicit_max_error,
         verbose=True,
     )
-    if args.render_coordinates:
-        print(f"[Ashlar] Rendering fixed XY from {args.render_coordinates}")
-        coordinates = pd.read_csv(
-            args.render_coordinates,
-            usecols=["filename", "global_y", "global_x"],
-            float_precision="round_trip",
-        ).set_index("filename", verify_integrity=True)
-        filenames = reader_mip.metadata.filename
-        if len(filenames) != len(coordinates) or set(filenames) != set(coordinates.index):
-            raise ValueError("Saved coordinate filenames do not match the initial TileConfiguration")
-        # p22 saves the normalized positions used for the original mosaic.
-        aligner_instance.positions = coordinates.loc[filenames, ["global_y", "global_x"]].to_numpy()
-    else:
-        print("\n=== Phase 1: Calculating Alignment Coordinates (using 2D MIP) ===")
-        diagnostics_dir = os.path.dirname(args.config_file)
-        diagnostics_prefix = os.path.join(
-            diagnostics_dir, os.path.basename(args.output_image_prefix)
-        )
-        os.makedirs(diagnostics_dir, exist_ok=True)
+    print(
+        f"[Ashlar] max_shift: {effective_max_shift} um ~= "
+        f"{effective_max_shift / args.pixel_size_um:.1f} px"
+    )
+    print(f"[Ashlar] stitch_alpha: {args.stitch_alpha}")
+    print(f"[Ashlar] explicit max_error: {explicit_max_error if explicit_max_error is not None else 'auto'}")
+    try:
+        aligner_instance.run()
+    except Exception:
+        if hasattr(aligner_instance, "neighbors_graph") and hasattr(aligner_instance, "_cache"):
+            write_edge_diagnostics(aligner_instance, edge_csv_path)
+        raise
+    write_edge_diagnostics(aligner_instance, edge_csv_path)
 
-        csv_path = f"{diagnostics_prefix}_coordinates.csv"
-        edge_csv_path = f"{diagnostics_prefix}_edge_alignment.csv"
-        print(
-            f"[Ashlar] max_shift: {effective_max_shift} um ~= "
-            f"{effective_max_shift / args.pixel_size_um:.1f} px"
-        )
-        print(f"[Ashlar] stitch_alpha: {args.stitch_alpha}")
-        print(f"[Ashlar] explicit max_error: {explicit_max_error if explicit_max_error is not None else 'auto'}")
-        try:
-            aligner_instance.run()
-        except Exception:
-            if hasattr(aligner_instance, "neighbors_graph") and hasattr(aligner_instance, "_cache"):
-                write_edge_diagnostics(aligner_instance, edge_csv_path)
-            raise
-        write_edge_diagnostics(aligner_instance, edge_csv_path)
+    positions = aligner_instance.positions
+    filenames = reader_mip.metadata.filename
+    raw_pos = reader_mip.metadata.positions
+    df = pd.DataFrame(
+        {
+            "filename": filenames,
+            "global_y": positions[:, 0],
+            "global_x": positions[:, 1],
+            "shift_y": positions[:, 0] - raw_pos[:, 0],
+            "shift_x": positions[:, 1] - raw_pos[:, 1],
+        }
+    )
+    df.to_csv(csv_path, index=False)
+    print(f"Coordinates saved to: {csv_path}")
 
-        positions = aligner_instance.positions
-        filenames = reader_mip.metadata.filename
-        raw_pos = reader_mip.metadata.positions
-        df = pd.DataFrame(
-            {
-                "filename": filenames,
-                "global_y": positions[:, 0],
-                "global_x": positions[:, 1],
-                "shift_y": positions[:, 0] - raw_pos[:, 0],
-                "shift_x": positions[:, 1] - raw_pos[:, 1],
-            }
-        )
-        df.to_csv(csv_path, index=False)
-        print(f"Coordinates saved to: {csv_path}")
-
-        registered_config_path = args.registered_config_file or os.path.join(
-            os.path.dirname(args.config_file), "TileConfiguration.registered.txt"
-        )
-        with open(registered_config_path, "w") as f_reg:
-            f_reg.write("# Define the number of dimensions we are working on\n")
-            f_reg.write("dim = 3\n\n")
-            f_reg.write("# Define the image coordinates\n")
-            for i, fname in enumerate(filenames):
-                gx = positions[i][1]  # Ashlar stores (y, x)
-                gy = positions[i][0]
-                f_reg.write(f"{tileconfig_name(fname)}; ; ({gx:.2f}, {gy:.2f}, 0.0)\n")
-        print(f"TileConfiguration.registered.txt saved to: {registered_config_path}")
+    registered_config_path = args.registered_config_file or os.path.join(
+        os.path.dirname(args.config_file), "TileConfiguration.registered.txt"
+    )
+    with open(registered_config_path, "w") as f_reg:
+        f_reg.write("# Define the number of dimensions we are working on\n")
+        f_reg.write("dim = 3\n\n")
+        f_reg.write("# Define the image coordinates\n")
+        for i, fname in enumerate(filenames):
+            gx = positions[i][1]  # Ashlar stores (y, x)
+            gy = positions[i][0]
+            f_reg.write(f"{tileconfig_name(fname)}; ; ({gx:.2f}, {gy:.2f}, 0.0)\n")
+    print(f"TileConfiguration.registered.txt saved to: {registered_config_path}")
 
     print(f"\n=== Phase 2: Writing 2D MIP Mosaic to {path_2d} ===")
     reader_2d_out = TiffTxtReader(

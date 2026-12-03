@@ -85,7 +85,7 @@ STEP_ORDER = (
     "prepare_tile_config", "fiji_stitch_initial", "ashlar_stitch_initial",
     "prepare_moveimages", "fiji_stitch_mosaic", "ashlar_stitch_mosaic",
     "pyreg", "matreg", "reg_compare", "transform_apply",
-    "ashlar_mst_stitch", "ashlar_joint_stitch", "ashlar_joint_mosaic", "mosaic_display",
+    "ashlar_mst_stitch", "ashlar_joint_stitch", "estimate_flat_field", "ashlar_joint_mosaic", "mosaic_display",
     "cellreads_integration", "csv_to_count_matrix",
 )
 STEP_SPECS = {
@@ -280,7 +280,6 @@ STEP_SPECS = {
         optional_args=(
             ("fiji_stitch_initial_main_z", "--main_z"),
             ("fiji_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),
-            ("fiji_stitch_initial_render_config", "--render_config"),
         ),
     ),
     "ashlar_stitch_initial": StepSpec(
@@ -305,10 +304,7 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
-        optional_args=(
-            ("ashlar_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),
-            ("ashlar_stitch_initial_render_coordinates", "--render_coordinates"),
-        ),
+        optional_args=(("ashlar_stitch_initial_stitch_result_workdir", "--stitch_result_workdir"),),
     ),
     "prepare_moveimages": StepSpec(
         "run_prepare_moveimages", "script_prepare_moveimages", "prepare_moveimages",
@@ -497,6 +493,17 @@ STEP_SPECS = {
             ("ashlar_joint_stitch_seqe_input_config", "--seqe_input_config"),
             ("ashlar_joint_stitch_output_seqe_config", "--output_seqe_config"),
         ),
+    ),
+    "estimate_flat_field": StepSpec(
+        "run_estimate_flat_field", "script_estimate_flat_field",
+        "estimate_flat_field", "single", "flat_field", "logs033_flat_field",
+        CONDA_SH_ARG + (
+            ("flat_field_input_manifest", "--input_manifest"),
+            ("flat_field_output_dir", "--output_dir"),
+        ),
+        log_root_key="stitch_log",
+        script_dir_from_wrapper=True,
+        optional_args=(("flat_field_sigma", "--sigma"),),
     ),
     "ashlar_joint_mosaic": StepSpec(
         "run_ashlar_joint_mosaic", "script_ashlar_joint_mosaic",

@@ -11,12 +11,11 @@ set -euo pipefail
 
 print_usage() {
     cat <<'USAGE'
-Usage: 22_ashlar_stitch_initial.sh --project_root PATH --project_name NAME --reg_dir_suffix NAME --stitching_workdir NAME --source_channel_dir DIR --input_config NAME (--output_config NAME | --render_coordinates NAME) [options]
+Usage: 22_ashlar_stitch_initial.sh --project_root PATH --project_name NAME --reg_dir_suffix NAME --stitching_workdir NAME --source_channel_dir DIR --input_config NAME --output_config NAME [options]
 
 Options:
   --stitch_result_dirname NAME   Result directory relative to the round directory
   --stitch_result_workdir PATH  Result directory relative to the sample registration root, taking precedence
-  --render_coordinates NAME   Fuse using the existing round-local full-precision coordinates CSV
   --output_prefix PREFIX
   --make_3d BOOL
   --rotate90 BOOL
@@ -60,7 +59,6 @@ STITCHING_WORKDIR=""
 SOURCE_CHANNEL_DIR=""
 INPUT_CONFIG=""
 OUTPUT_CONFIG=""
-RENDER_COORDINATES=""
 STITCH_RESULT_DIRNAME="stitching_results"
 STITCH_RESULT_WORKDIR=""
 OUTPUT_PREFIX="stitched_ref_ashlar"
@@ -85,7 +83,6 @@ while [[ $# -gt 0 ]]; do
         --source_channel_dir) SOURCE_CHANNEL_DIR="$2"; shift 2 ;;
         --input_config) INPUT_CONFIG="$2"; shift 2 ;;
         --output_config) OUTPUT_CONFIG="$2"; shift 2 ;;
-        --render_coordinates) RENDER_COORDINATES="$2"; shift 2 ;;
         --stitch_result_dirname) STITCH_RESULT_DIRNAME="$2"; shift 2 ;;
         --stitch_result_workdir) STITCH_RESULT_WORKDIR="$2"; shift 2 ;;
         --output_prefix) OUTPUT_PREFIX="$2"; shift 2 ;;
@@ -126,10 +123,9 @@ finish() {
 }
 trap finish EXIT
 
-for value in PROJECT_ROOT PROJECT_NAME REG_DIR_SUFFIX SCRIPT_DIR CONDA_SH STITCHING_WORKDIR SOURCE_CHANNEL_DIR INPUT_CONFIG; do
+for value in PROJECT_ROOT PROJECT_NAME REG_DIR_SUFFIX SCRIPT_DIR CONDA_SH STITCHING_WORKDIR SOURCE_CHANNEL_DIR INPUT_CONFIG OUTPUT_CONFIG; do
     [[ -n "${!value}" ]] || { echo "Error: ${value} is required" >&2; exit 1; }
 done
-[[ -n "$RENDER_COORDINATES" || -n "$OUTPUT_CONFIG" ]] || { echo "Error: OUTPUT_CONFIG or RENDER_COORDINATES is required" >&2; exit 1; }
 REGISTRATION_FOLDER="02_registration${REG_DIR_SUFFIX}"
 REG_ROOT="${PROJECT_ROOT}/${PROJECT_NAME}/${REGISTRATION_FOLDER}"
 WORK_DIR="${REG_ROOT}/${STITCHING_WORKDIR}"
@@ -150,7 +146,6 @@ echo "[PARAM] STITCHING_WORKDIR=${STITCHING_WORKDIR}"
 echo "[PARAM] SOURCE_CHANNEL_DIR=${SOURCE_CHANNEL_DIR}"
 echo "[PARAM] INPUT_CONFIG=${INPUT_CONFIG}"
 echo "[PARAM] OUTPUT_CONFIG=${OUTPUT_CONFIG}"
-echo "[PARAM] RENDER_COORDINATES=${RENDER_COORDINATES}"
 echo "[PARAM] STITCH_RESULT_DIRNAME=${STITCH_RESULT_DIRNAME}"
 echo "[PARAM] STITCH_RESULT_WORKDIR=${STITCH_RESULT_WORKDIR}"
 echo "[PARAM] OUTPUT_PREFIX=${OUTPUT_PREFIX}"
@@ -169,6 +164,7 @@ PY_ARGS=(
     --input_dir "$INPUT_DIR"
     --config_file "$INPUT_CONFIG_FILE"
     --output_image_prefix "$OUTPUT_IMAGE_PREFIX"
+    --registered_config_file "$OUTPUT_CONFIG_FILE"
     --make_3d "$MAKE_3D"
     --pixel_size_um "$PIXEL_SIZE_UM"
     --max_shift_px "$MAX_SHIFT_PX"
@@ -177,13 +173,6 @@ PY_ARGS=(
     --max_error "$MAX_ERROR"
     --slice_indices "$SLICE_INDICES"
 )
-if [[ -n "$RENDER_COORDINATES" ]]; then
-    RENDER_COORDINATES_FILE="${WORK_DIR}/${RENDER_COORDINATES}"
-    echo "[PATH] RENDER_COORDINATES_FILE=${RENDER_COORDINATES_FILE}"
-    PY_ARGS+=(--render_coordinates "$RENDER_COORDINATES_FILE")
-else
-    PY_ARGS+=(--registered_config_file "$OUTPUT_CONFIG_FILE")
-fi
 if [[ "$ROTATE90" == "true" ]]; then
     PY_ARGS+=(--rotate90)
 fi
@@ -203,7 +192,7 @@ echo "[PATH] PY_SCRIPT=${PY_SCRIPT}"
 for path in "$INPUT_DIR" "$INPUT_CONFIG_FILE" "$CONDA_SH" "$PY_SCRIPT"; do
     [[ -e "$path" ]] || { echo "Error: missing input: $path" >&2; exit 1; }
 done
-if [[ -n "$STITCH_RESULT_WORKDIR" || -n "$RENDER_COORDINATES" ]]; then
+if [[ -n "$STITCH_RESULT_WORKDIR" ]]; then
     for output_path in "${OUTPUT_IMAGE_PREFIX}"_*.ome.tif; do
         suffix="${output_path#"$OUTPUT_IMAGE_PREFIX"}"
         if [[ "$suffix" =~ ^(_[23]d|_z[0-9]+_2d)\.ome\.tif$ && ( -e "$output_path" || -L "$output_path" ) ]]; then
@@ -217,7 +206,5 @@ set +u
 conda activate ashlar
 set -u
 python -u "$PY_SCRIPT" "${PY_ARGS[@]}"
-if [[ -z "$RENDER_COORDINATES" ]]; then
-    [[ -s "$OUTPUT_CONFIG_FILE" ]] || { echo "Error: registered config missing or empty: $OUTPUT_CONFIG_FILE" >&2; exit 1; }
-fi
+[[ -s "$OUTPUT_CONFIG_FILE" ]] || { echo "Error: registered config missing or empty: $OUTPUT_CONFIG_FILE" >&2; exit 1; }
 [[ -s "$OUTPUT_2D_FILE" ]] || { echo "Error: stitched 2D output missing or empty: $OUTPUT_2D_FILE" >&2; exit 1; }

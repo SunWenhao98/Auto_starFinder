@@ -68,9 +68,6 @@ def plot_tile_positions(df, tile_size_px, non_overlap_len, output_dir, project_n
         logging.warning("No data to plot")
         return None, None
     
-    df['center_x'] = df['pos_x_px'] + tile_size_px / 2
-    df['center_y'] = df['pos_y_px'] + tile_size_px / 2
-    
     min_x = df['pos_x_px'].min()
     max_x = df['pos_x_px'].max()
     min_y = df['pos_y_px'].min()
@@ -80,7 +77,7 @@ def plot_tile_positions(df, tile_size_px, non_overlap_len, output_dir, project_n
     y_range = max_y - min_y + tile_size_px
     padding = tile_size_px * 0.1
     
-    # ========== 图1: Tile布局图 ==========
+    # 绘制 Tile 布局图
     fig1, ax1 = plt.subplots(figsize=(20, 16))
     plt.style.use('seaborn-v0_8-darkgrid')
     
@@ -140,54 +137,17 @@ def plot_tile_positions(df, tile_size_px, non_overlap_len, output_dir, project_n
         fig1.savefig(handle, format='png', dpi=300, bbox_inches='tight', facecolor='white')
     logging.info(f"Tile layout saved to: {output_path1}")
     
-    # ========== 图2: Tile中心分布散点图 ==========
-    fig2, ax2 = plt.subplots(figsize=(20, 12))
-    plt.style.use('seaborn-v0_8-darkgrid')
-    
-    ax2.set_title('Tile Center Distribution (Leica)', fontsize=16, fontweight='bold', pad=20)
-    ax2.set_xlabel('X Center (pixels)', fontsize=12)
-    ax2.set_ylabel('Y Center (pixels)', fontsize=12)
-    ax2.invert_yaxis()
-    
-    scatter_size = 150 if len(df) < 20 else (120 if len(df) < 50 else (80 if len(df) < 100 else 50))
-    
-    scatter = ax2.scatter(
-        df['center_x'], df['center_y'], c=df['real_id'],
-        cmap='viridis', s=scatter_size, alpha=0.8, edgecolors='black', linewidth=1, zorder=3
-    )
-    
-    cbar = plt.colorbar(scatter, ax=ax2, pad=0.02)
-    cbar.set_label('Tile ID', fontsize=11)
-    
-    if show_labels:
-        max_labels = 50
-        label_indices = np.linspace(0, len(df)-1, min(max_labels, len(df)), dtype=int)
-        for idx in label_indices:
-            row = df.iloc[idx]
-            ax2.text(
-                row['center_x'], row['center_y'], f"{int(row['real_id'])}",
-                ha='center', va='center', fontsize=8 if len(df) < 30 else 7, fontweight='bold', color='white',
-                bbox=dict(boxstyle='round,pad=0.2', facecolor='black', alpha=0.5, edgecolor='none'), zorder=4
-            )
-            
-    ax2.grid(True, alpha=0.3, linestyle='--', linewidth=0.5, zorder=1)
-    plt.tight_layout()
-    
-    output_path2 = output_dir / "tile_centers_distribution_leica.png"
-    with output_path2.open('xb') as handle:
-        fig2.savefig(handle, format='png', dpi=300, bbox_inches='tight', facecolor='white')
-    logging.info(f"Tile centers saved to: {output_path2}")
-    
     plt.close(fig1)
-    plt.close(fig2)
 
 def generate_tile_summary_csv(df, tile_size_px, output_dir):
     """
     生成tile信息的CSV总结文件
     """
     # 计算额外信息
-    df['center_x_px'] = df['pos_x_px'] + tile_size_px / 2
-    df['center_y_px'] = df['pos_y_px'] + tile_size_px / 2
+    df['center_x'] = df['pos_x_px'] + tile_size_px / 2
+    df['center_y'] = df['pos_y_px'] + tile_size_px / 2
+    df['center_x_px'] = df['center_x']
+    df['center_y_px'] = df['center_y']
     df['width_px'] = tile_size_px
     df['height_px'] = tile_size_px
     
@@ -202,7 +162,7 @@ def generate_tile_summary_csv(df, tile_size_px, output_dir):
     return df
 
 def main():
-    parser = argparse.ArgumentParser(description="Leica MAF -> TileConfiguration.txt (with identical plot logic to VSI)")
+    parser = argparse.ArgumentParser(description="Generate a Leica tile configuration, layout PNG, and summary CSV.")
     parser.add_argument('--input_dir', type=Path, required=True)
     parser.add_argument('--maf_file', type=Path, required=True)
     parser.add_argument('--output_dir', type=Path, required=True)

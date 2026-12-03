@@ -59,7 +59,7 @@ flowchart TD
 
 | 文件 | 状态 | 用途 | 备注 |
 |---|---|---|---|
-| `22_leica2Stitching_configuration.py` | 当前 Leica 主版本 | 解析 Leica `.maf`，匹配 tif，输出 `TileConfiguration.txt`、`tile_layout_leica.png`、`tile_centers_distribution_leica.png`、`tile_summary.csv`。 | 被 `12_IF0_meta2Coords.sh` 和 `13_IF0_leica2Coordinates.sh` 调用。 |
+| `p12_leica2Stitching_configuration.py` | 当前 Leica 主版本 | 解析 Leica `.maf`，按 TIFF 匹配 FOV，生成初始坐标、`tile_layout_leica.png` 和 `tile_summary.csv`。 | 由 `12_prepare_tile_config.sh` 的 Leica 分支调用。 |
 | `22_leica2Stitching_configuration.py.bak` | 冗余备份 | 与 `22_leica2Stitching_configuration.py` 内容完全相同。 | hash 一致、diff 无差异；已被 git 跟踪。 |
 | `22_leica2Stitching_configuration.cxz.py` | 实验/分支版本 | Leica 坐标生成变体。 | 主要差异是 tif 匹配策略：按相对父目录 token 匹配，而不是主版的 `*{match_string}*.tif`。本目录未见 active wrapper 调用。 |
 | `21_vsi2Stitching_configuration_v2.py` | 当前 Olympus 主版本 | 读取 Olympus `.vsi` metadata，生成 `TileConfiguration.txt`，并输出 tile layout 图和 `tile_summary.csv`。 | 被 `12_IF0_meta2Coords.sh` 的 Olympus 分支调用。 |

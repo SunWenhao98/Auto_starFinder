@@ -83,7 +83,7 @@ canvas_shape_yx = ceil(max(all_tile_positions + tile_size) - canvas_origin_yx)
 
 ## 33 平场估计与 32 出图选项
 
-`33_estimate_flat_field.sh` 独立运行。输入 CSV 每行对应一个已选 FOV 的单通道原始 TIFF，包含 `round,channel,source_tiff`。`round` 使用 `ref`、`IF` 或 `seqE`，例如 `IF,647-CD31,/path/to/tile.tif`。仅把同一采集设置下可共用校正的影像列在同一份清单中，实际参考轮（如 round001 和 round005）使用各自的校准集。
+`33_estimate_flat_field.sh` 支持独立运行，也可在 INI 通过 `run_estimate_flat_field` 启用。配置提供 `flat_field_input_manifest`、`flat_field_output_dir` 和 `flat_field_sigma`，同一 JOB 启用 32 时，生成器为 32 建立依赖。输入 CSV 每行对应一个已选 FOV 的单通道原始 TIFF，包含 `round,channel,source_tiff`。`round` 使用 `ref`、`IF` 或 `seqE`，例如 `IF,647-CD31,/path/to/tile.tif`。仅把同一采集设置下可共用校正的影像列在同一份清单中，实际参考轮（如 round001 和 round005）使用各自的校准集。
 
 33 逐 FOV 做 MIP，按轮次和通道合并均值，经高斯平滑后写出均值为 1 的二维 profile 和 `profiles.csv`。`--output_dir` 指向新的项目目录。32 使用下面的可选设置；没有分配 profile 的通道沿用原始灰度。相对 `profile_tif` 路径以清单目录为基准。
 
