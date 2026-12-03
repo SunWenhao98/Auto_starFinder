@@ -102,6 +102,55 @@ class JointMosaicRenderOptions(unittest.TestCase):
         )
         self.assertFalse((self.root / "wrong_2d.ome.tif").exists())
 
+    def test_slices_and_stack_use_the_slice_profile_while_the_mip_keeps_its_own(self):
+        height, width = 24, 40
+        yy, xx = np.indices((height, width))
+        volume = np.stack([120 + yy + xx + level for level in (0, 20, 30, 40)]).astype(np.uint8)
+        mip_profile = np.where(xx < width // 2, 0.5, 1.5).astype(np.float32)
+        slice_profile = np.where(yy < height // 2, 0.75, 1.25).astype(np.float32)
+        tifffile.imwrite(self.root / "mip_profile.tif", mip_profile)
+        tifffile.imwrite(self.root / "slice_profile.tif", slice_profile)
+        self.write_tile("Position001.tif", volume)
+        self.write_config(self.config, [("Position001.tif", 0, 0)])
+        self.render(
+            "split", "--flat_field", self.root / "mip_profile.tif",
+            "--slice_flat_field", self.root / "slice_profile.tif", "--rotate90",
+            "--slice_indices", "2", "--make_3d", "true",
+        )
+
+        def corrected(profile, image=volume, rotate=True):
+            image = np.clip(np.rint(np.divide(image, profile, dtype=np.float64)), 0, 255).astype(np.uint8)
+            return np.rot90(image, -1, axes=(-2, -1)) if rotate else image
+
+        expected = {
+            "split_2d.ome.tif": corrected(mip_profile).max(axis=0),
+            "split_z002_2d.ome.tif": corrected(slice_profile)[1],
+            "split_3d.ome.tif": corrected(slice_profile),
+            "split_flatfield.tif": mip_profile,
+            "split_slice_flatfield.tif": slice_profile,
+        }
+        for name, pixels in expected.items():
+            np.testing.assert_array_equal(tifffile.imread(self.root / name), pixels, err_msg=name)
+
+        # none leaves the slices uncorrected; auto pools the FOVs' means over z, also without --flat_field.
+        self.render(
+            "plain", "--flat_field", self.root / "mip_profile.tif", "--slice_flat_field", "none",
+            "--slice_indices", "2",
+        )
+        np.testing.assert_array_equal(tifffile.imread(self.root / "plain_z002_2d.ome.tif"), volume[1])
+        self.assertFalse((self.root / "plain_slice_flatfield.tif").exists())
+        self.render("auto", "--slice_flat_field", "auto", "--slice_indices", "2")
+        mean_profile = load_script("p33_estimate_flat_field.py").estimate_flat_field(
+            [self.tiles / "Position001.tif"], projection="mean",
+        )
+        np.testing.assert_array_equal(tifffile.imread(self.root / "auto_slice_flatfield.tif"), mean_profile)
+        np.testing.assert_array_equal(
+            tifffile.imread(self.root / "auto_z002_2d.ome.tif"),
+            corrected(mean_profile, volume[1], rotate=False),
+        )
+        np.testing.assert_array_equal(tifffile.imread(self.root / "auto_2d.ome.tif"), volume.max(axis=0))
+        self.assertFalse((self.root / "auto_flatfield.tif").exists())
+
     def test_auto_uses_tiles_selected_by_configuration_and_channel(self):
         self.write_config(self.config, [("Position001_ch03.tif", 0, 0)])
         pixels = np.full((16, 18), 100, dtype=np.uint16)

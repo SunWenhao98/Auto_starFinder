@@ -452,6 +452,31 @@ def test_joint_mosaic_uses_round_specific_flat_field_and_shared_options(wrapper_
         for call in calls
     )
     assert {call["--ref_canvas_config"] for call in calls} == {str(work_dir / "joint_ref.txt")}
+    assert not any("--slice_flat_field" in call for call in calls)
+
+
+def test_joint_mosaic_passes_slice_profiles_only_where_listed(wrapper_runtime):
+    work_dir, common, environment = wrapper_runtime
+    manifest = work_dir / "profiles.csv"
+    manifest.write_text(
+        "round,channel,profile_tif,slice_profile_tif\n"
+        "IF,DAPI,IF field.tif,mean_projection/IF/DAPI field.tif\n"
+        "seqE,DAPI,seqE field.tif,\n",
+        encoding="utf-8",
+    )
+    result = run_wrapper(
+        "32_ashlar_stitch_mosaic_joint.sh", common,
+        ["--channel_mode", "LeicaIF", "--input_config", "joint_IF.txt",
+         "--seqe_channel_dir_prefix", "seqE/raw-", "--flat_field_manifest", manifest.name],
+        environment,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [call["options"] for call in read_calls(Path(environment["CAPTURE"]))]
+    corrected = {call["--round_name"]: call["--flat_field"] for call in calls if "--flat_field" in call}
+    sliced = {call["--round_name"]: call["--slice_flat_field"] for call in calls if "--slice_flat_field" in call}
+    assert len(calls) == 7
+    assert corrected == {"IF": str(work_dir / "IF field.tif"), "seqE": str(work_dir / "seqE field.tif")}
+    assert sliced == {"IF": str(work_dir / "mean_projection" / "IF" / "DAPI field.tif")}
 
 
 @pytest.mark.parametrize(

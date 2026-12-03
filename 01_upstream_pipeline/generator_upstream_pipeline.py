@@ -503,7 +503,10 @@ STEP_SPECS = {
         ),
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
-        optional_args=(("flat_field_sigma", "--sigma"),),
+        optional_args=(
+            ("flat_field_sigma", "--sigma"),
+            ("flat_field_slice_projection", "--slice_projection"),
+        ),
     ),
     "ashlar_joint_mosaic": StepSpec(
         "run_ashlar_joint_mosaic", "script_ashlar_joint_mosaic",

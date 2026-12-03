@@ -68,6 +68,49 @@ class FlatFieldEstimatorContracts(unittest.TestCase):
         self.assertNotEqual(retry.returncode, 0)
         np.testing.assert_array_equal(tifffile.imread(profiles[("seqE", "DAPI")]), data)
 
+    def test_slice_profiles_pool_fov_means_over_z_beside_the_mip_profiles(self):
+        y, x = np.indices((5, 7), dtype=np.uint16)
+        sources = {
+            "first.tif": np.stack([10 + x, 40 + 2 * x + y, 12 + y]),
+            "second.tif": np.stack([30 + 3 * y, 20 + x, 25 + x + y, 31 + 0 * x]),
+            "seqe.tif": 40 + 4 * x + y,
+        }
+        for name, image in sources.items():
+            tifffile.imwrite(self.work / name, image, photometric="minisblack")
+        self.write_manifest([
+            ("IF", "DAPI", "first.tif"),
+            ("IF", "DAPI", "second.tif"),
+            ("seqE", "DAPI", "seqe.tif"),
+        ])
+
+        default = subprocess.run(self.command, capture_output=True, text=True)
+        self.assertEqual(default.returncode, 0, default.stderr)
+        with (self.output / "profiles.csv").open(encoding="utf-8", newline="") as handle:
+            self.assertEqual(csv.DictReader(handle).fieldnames, ["round", "channel", "profile_tif"])
+        self.assertFalse((self.output / "mean_projection").exists())
+
+        output = self.work / "with slice profiles"
+        command = [*self.command, "--slice_projection", "mean"]
+        command[command.index("--output_dir") + 1] = str(output)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with (output / "profiles.csv").open(encoding="utf-8", newline="") as handle:
+            rows = {(row["round"], row["channel"]): row for row in csv.DictReader(handle)}
+        self.assertEqual(set(rows), {("IF", "DAPI"), ("seqE", "DAPI")})
+        means = {
+            "IF": (sources["first.tif"].mean(axis=0) + sources["second.tif"].mean(axis=0)) / 2,
+            "seqE": sources["seqe.tif"],
+        }
+        for role, expected in means.items():
+            row = rows[(role, "DAPI")]
+            self.assertEqual(Path(row["slice_profile_tif"]), output / "mean_projection" / role / "DAPI.tif")
+            data = tifffile.imread(row["slice_profile_tif"])
+            self.assertEqual(data.dtype, np.float32)
+            np.testing.assert_allclose(data, expected / expected.mean(), rtol=1e-6)
+            np.testing.assert_array_equal(
+                tifffile.imread(row["profile_tif"]), tifffile.imread(self.output / role / "DAPI.tif"),
+            )
+
     def test_rgb_source_cannot_be_pooled_as_a_z_stack(self):
         tifffile.imwrite(self.work / "rgb.tif", np.ones((5, 7, 3), dtype=np.uint8), photometric="rgb")
         self.write_manifest([("IF", "DAPI", "rgb.tif")])

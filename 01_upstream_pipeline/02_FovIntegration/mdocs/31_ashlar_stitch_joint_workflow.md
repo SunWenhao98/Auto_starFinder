@@ -94,7 +94,11 @@ ashlar_joint_mosaic_zero_safe_blend = false
 ashlar_joint_mosaic_canvas_mode = joint
 ```
 
-平场在传感器 XY 方向应用，随后才旋转和重放轮次变换。每个校正通道的输出前缀旁保存实际使用的 `_flatfield.tif`。`p32` 的 `--flat_field auto` 从当前 config 实际消费的 FOV 估计，供同样本诊断。融合取整可单独打开，用于整数重叠区域的舍入对照。轮次旋转后的重采样和 `output_format` 的位深转换都四舍五入，不截断。
+平场在传感器 XY 方向应用，随后才旋转和重放轮次变换。每个校正通道的输出前缀旁保存实际使用的 `_flatfield.tif`。`p32` 的 `--flat_field auto` 从当前 config 实际消费的 FOV 估计，供同样本诊断。
+
+单层图和 3D 堆栈可以另用一份平场。设 `flat_field_slice_projection = mean`（即 33 的 `--slice_projection mean`）后，33 还会对每个 FOV 沿 z 取平均，按同样方式合并、平滑，写到 `mean_projection/<round>/<channel>.tif`，并在 `profiles.csv` 增加 `slice_profile_tif` 列。32 读到这一列，就用它校正指定切片和 3D 输出，MIP 仍用 `profile_tif`；输出前缀旁另存 `_slice_flatfield.tif`。原因是稀疏通道的 MIP 每个像素只取最亮的一层，亮的地方和暗的地方差别被压小，估出的平场偏平，拿来校正单层图会校不够；沿 z 的平均值跟照明强度成正比，更接近单层图实际受到的照明。默认 `none` 保持原做法，切片和 3D 也用 MIP 平场；该列为空的通道同样沿用 `profile_tif`。直接调用 `p32` 时用 `--slice_flat_field`：`same`（默认，与 `--flat_field` 相同）、`none`、`auto`（从当前 config 的 FOV 沿 z 平均估计）或 TIFF 路径。
+
+融合取整可单独打开，用于整数重叠区域的舍入对照。轮次旋转后的重采样和 `output_format` 的位深转换都四舍五入，不截断。
 
 `zero_safe_blend` 用于稀疏通道单层图在 tile 重叠处出现的亮网格。Ashlar 自带的融合（`utils.pastefunc_blend`）把 0 当作“没有数据”：画布上为 0 的像素算作还没有 tile 贴过，新 tile 里为 0 的像素和紧挨着它们的一圈像素都保留画布原有的值。这是 Ashlar 为兼容旋转等校正留下的 0 边框而设的临时办法。单层图里真实测到的 0 很多，重叠区因而比只有一张 tile 的区域更满、更亮；MIP 里几乎没有 0，所以看不出来。打开后改用 p32 自己的融合：渐变权重与 Ashlar 相同，但另记一张覆盖图，哪些像素已被前面的 tile 贴过以它为准，0 按测量值处理；融合结果四舍五入，不必再开 `blend_rounding`。轮次旋转留下的无数据边框改用最近的像素填充，不再置 0。覆盖图每个画布像素占 1 字节。tile 里没有 0 时，结果与 Ashlar 原融合加取整逐像素相同。
 

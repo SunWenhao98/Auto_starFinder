@@ -71,6 +71,15 @@ def build_parser():
         help="none, auto (estimate from this sample), or a sensor-YX profile TIFF.",
     )
     parser.add_argument(
+        "--slice_flat_field",
+        default="same",
+        help=(
+            "Flat field for the z-slice and 3D mosaics: same (the --flat_field profile), none, "
+            "auto (estimate from each selected FOV's mean over z), or a sensor-YX profile TIFF. "
+            "The MIP mosaic always uses --flat_field."
+        ),
+    )
+    parser.add_argument(
         "--blend_rounding",
         action="store_true",
         help="Round Ashlar's blended values before writing an integer mosaic.",
@@ -546,10 +555,17 @@ def main():
     if do_make_3d:
         output_paths.append(path_3d)
     use_flat_field = args.flat_field.lower() != "none"
+    slice_field_mode = args.slice_flat_field.lower()
+    renders_planes = bool(slice_paths) or do_make_3d
+    # Single slices and the 3D stack get a profile of their own, saved next to the MIP's.
+    separate_slice_field = renders_planes and slice_field_mode not in {"same", "none"}
     applied_profile_path = f"{args.output_image_prefix}_flatfield.tif"
+    applied_slice_profile_path = f"{args.output_image_prefix}_slice_flatfield.tif"
     canvas_path = f"{args.output_image_prefix}_canvas.json"
     if use_flat_field:
         output_paths.append(applied_profile_path)
+    if separate_slice_field:
+        output_paths.append(applied_slice_profile_path)
     if args.canvas_mode != "joint":
         output_paths.append(canvas_path)
     existing_outputs = [path for path in output_paths if os.path.lexists(path)]
@@ -558,24 +574,49 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.output_image_prefix)), exist_ok=True)
 
     flat_field = None
-    if use_flat_field:
+    slice_flat_field = None
+    if use_flat_field or separate_slice_field:
         # Estimation dependencies are only needed when correction is enabled.
-        from p33_estimate_flat_field import estimate_flat_field, load_flat_field
+        from p33_estimate_flat_field import estimate_flat_fields, load_flat_field
 
+        # auto pools the FOVs this config consumes: each FOV's maximum over z for the MIP
+        # profile, its mean over z for the slice profile, both from one read.
+        projections = []
         if args.flat_field.lower() == "auto":
+            projections.append("max")
+        if separate_slice_field and slice_field_mode == "auto":
+            projections.append("mean")
+        estimated = {}
+        if projections:
             tiles = TiffDirectReader._parse_config(
                 args.config_file, args.channel_from, args.channel_to
             )
             source_files = [os.path.join(args.input_dir, tile["filename"]) for tile in tiles]
-            flat_field = estimate_flat_field(source_files)
-            print(f"Flat field: auto from {len(source_files)} selected FOVs")
-        else:
-            flat_field = load_flat_field(args.flat_field)
-            print(f"Flat field: {os.path.abspath(args.flat_field)}")
-        print(
-            f"Flat-field sensor YX: {flat_field.shape}, "
-            f"correction gain min/max: {1 / flat_field.max():.4g}/{1 / flat_field.min():.4g}"
-        )
+            estimated = estimate_flat_fields(source_files, projections=projections)
+
+        def resolve_profile(label, spec, projection):
+            if projection in estimated:
+                profile = estimated[projection]
+                print(f"{label}: auto ({projection} over z) from {len(source_files)} selected FOVs")
+            else:
+                profile = load_flat_field(spec)
+                print(f"{label}: {os.path.abspath(spec)}")
+            print(
+                f"{label} sensor YX: {profile.shape}, "
+                f"correction gain min/max: {1 / profile.max():.4g}/{1 / profile.min():.4g}"
+            )
+            return profile
+
+        if use_flat_field:
+            flat_field = resolve_profile("Flat field", args.flat_field, "max")
+        if separate_slice_field:
+            slice_flat_field = resolve_profile("Slice flat field", args.slice_flat_field, "mean")
+    if not renders_planes:
+        if slice_field_mode != "same":
+            print("Slice flat field: unused (no z-slice or 3D output)")
+    elif not separate_slice_field:
+        slice_flat_field = flat_field if slice_field_mode == "same" else None
+        print(f"Slice flat field: {'same as the MIP' if slice_flat_field is not None else 'none'}")
 
     def build_mosaic(aligner):
         if args.zero_safe_blend:
@@ -638,7 +679,7 @@ def main():
             slice_index=slice_index,
             output_format=args.output_format,
             tile_transform=tile_transform,
-            flat_field=flat_field,
+            flat_field=slice_flat_field,
         )
         aligner_slice = DirectAligner(reader_slice, canvas_origin, canvas_shape)
 
@@ -665,7 +706,7 @@ def main():
             pixel_size_um=args.pixel_size_um,
             output_format=args.output_format,
             tile_transform=tile_transform,
-            flat_field=flat_field,
+            flat_field=slice_flat_field,
         )
         aligner_3d = DirectAligner(reader_3d, canvas_origin, canvas_shape)
 
@@ -680,6 +721,10 @@ def main():
         with open(applied_profile_path, "xb") as handle:
             tifffile.imwrite(handle, flat_field, photometric="minisblack", metadata={"axes": "YX"})
         print(f"Applied flat field saved: {applied_profile_path}")
+    if separate_slice_field:
+        with open(applied_slice_profile_path, "xb") as handle:
+            tifffile.imwrite(handle, slice_flat_field, photometric="minisblack", metadata={"axes": "YX"})
+        print(f"Applied slice flat field saved: {applied_slice_profile_path}")
     if args.canvas_mode != "joint":
         canvas = {
             "canvas_mode": args.canvas_mode,
