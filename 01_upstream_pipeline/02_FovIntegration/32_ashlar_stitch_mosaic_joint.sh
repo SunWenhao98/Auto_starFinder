@@ -23,8 +23,9 @@ Options:
   --pixel_size_um FLOAT
   --slice_indices LIST
   --tile_transform_json NAME   joint summary: per-round transforms and shared canvas
-  --flat_field_manifest PATH  CSV with round,channel,profile_tif and an optional
-                              slice_profile_tif column for z-slice and 3D outputs
+  --flat_field_manifest PATH  CSV with round,channel,profile_tif and optional columns:
+                              slice_profile_tif for z-slice and 3D outputs, border_pixels
+                              for tile sides without a neighbour (step 33 --pooling tissue)
   --blend_rounding BOOL       round integer overlap values before assignment
   --zero_safe_blend BOOL      keep measured zeros as data while blending (rounded)
   --canvas_mode joint|ref|round
@@ -218,8 +219,10 @@ conda activate ashlar
 set -u
 
 # Load the round and channel assignments once for all outputs of this job.
-# An empty or missing slice_profile_tif keeps z-slice and 3D outputs on profile_tif.
+# An empty or missing slice_profile_tif keeps z-slice and 3D outputs on profile_tif;
+# an empty or missing border_pixels applies the profiles to every tile as they are.
 declare -A PROFILES=()
+declare -A PROFILE_BORDERS=()
 declare -A SLICE_PROFILES=()
 if [[ -n "$FLAT_FIELD_MANIFEST" ]]; then
     PROFILE_ROWS=$(python - "$FLAT_FIELD_MANIFEST" <<'PYTHON'
@@ -235,17 +238,20 @@ with manifest.open(newline="", encoding="utf-8") as handle:
         if key in assignments:
             raise ValueError(f"Duplicate flat-field assignment: {key}")
         slice_profile = (row.get('slice_profile_tif') or '').strip()
+        # The slice profile goes last: read drops an empty field between two tabs.
         assignments[key] = (
             manifest.parent / row['profile_tif'],
+            int(row.get('border_pixels') or 0),
             manifest.parent / slice_profile if slice_profile else '',
         )
-    for key, (path, slice_path) in assignments.items():
-        print(key, path, slice_path, sep="\t")
+    for key, (path, border, slice_path) in assignments.items():
+        print(key, path, border, slice_path, sep="\t")
 PYTHON
     )
     if [[ -n "$PROFILE_ROWS" ]]; then
-        while IFS=$'\t' read -r key profile_tif slice_profile_tif; do
+        while IFS=$'\t' read -r key profile_tif border_pixels slice_profile_tif; do
             PROFILES["$key"]="$profile_tif"
+            PROFILE_BORDERS["$key"]="$border_pixels"
             SLICE_PROFILES["$key"]="$slice_profile_tif"
         done <<< "$PROFILE_ROWS"
     fi
@@ -256,6 +262,7 @@ run_mosaic() {
     shift 2
     local profile="${PROFILES[$role/$channel]:-}"
     local slice_profile="${SLICE_PROFILES[$role/$channel]:-}"
+    local border="${PROFILE_BORDERS[$role/$channel]:-0}"
     local -a flat_args=()
     if [[ -n "$profile" ]]; then
         echo "[FLAT_FIELD] ${role}/${channel}=${profile}"
@@ -264,6 +271,9 @@ run_mosaic() {
     if [[ -n "$slice_profile" ]]; then
         echo "[SLICE_FLAT_FIELD] ${role}/${channel}=${slice_profile}"
         flat_args+=(--slice_flat_field "$slice_profile")
+    fi
+    if (( border > 0 )); then
+        flat_args+=(--flat_field_border "$border")
     fi
     python -u "$PY_SCRIPT" "$@" "${MOSAIC_ARGS[@]}" "${flat_args[@]}"
 }

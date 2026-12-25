@@ -80,6 +80,17 @@ def build_parser():
         ),
     )
     parser.add_argument(
+        "--flat_field_border",
+        type=int,
+        default=0,
+        metavar="PIXELS",
+        help=(
+            "Width of the bleached tile border in the flat field (border_pixels of step 33's "
+            "profiles.csv). On tile sides without a neighbour, which are not bleached, the "
+            "profile keeps the level just inside this border. 0 uses the profile as it is."
+        ),
+    )
+    parser.add_argument(
         "--blend_rounding",
         action="store_true",
         help="Round Ashlar's blended values before writing an integer mosaic.",
@@ -321,6 +332,7 @@ class TiffDirectReader(reg.PlateReader):
         output_format="preserve",
         tile_transform=None,
         flat_field=None,
+        flat_field_border=0,
     ):
         self.path = directory
         self.mode = mode
@@ -381,6 +393,20 @@ class TiffDirectReader(reg.PlateReader):
             print(f"Error reading first image {first_file}: {e}")
             sys.exit(1)
 
+        self.tile_flat_fields = [self.flat_field] * len(self.coords_data)
+        if self.flat_field is not None and flat_field_border:
+            from p33_estimate_flat_field import fill_open_sides, open_sides
+
+            sides = open_sides(self.metadata.positions, self.tile_size_val, self.rotate90)
+            profiles = {
+                key: fill_open_sides(self.flat_field, key, flat_field_border) for key in set(sides)
+            }
+            self.tile_flat_fields = [profiles[key] for key in sides]
+            print(
+                f"[DirectReader] {sum(map(any, sides))} of {len(sides)} tiles have sides without a "
+                f"neighbour; their outer {flat_field_border} px take the profile level inside them"
+            )
+
     @staticmethod
     def _parse_config(config_file, channel_from, channel_to):
         data = []
@@ -426,14 +452,15 @@ class TiffDirectReader(reg.PlateReader):
             return np.rot90(img_2d, k=3)  # clockwise 90 degrees
         return img_2d
 
-    def _finalize_image(self, image):
-        if self.flat_field is not None:
-            if image.shape != self.flat_field.shape:
+    def _finalize_image(self, image, series):
+        flat_field = self.tile_flat_fields[series]
+        if flat_field is not None:
+            if image.shape != flat_field.shape:
                 raise ValueError(
-                    f"Flat-field profile shape {self.flat_field.shape} does not match "
+                    f"Flat-field profile shape {flat_field.shape} does not match "
                     f"sensor YX {image.shape}"
                 )
-            corrected = np.divide(image, self.flat_field, dtype=np.float64)
+            corrected = np.divide(image, flat_field, dtype=np.float64)
             if np.issubdtype(image.dtype, np.integer):
                 limits = np.iinfo(image.dtype)
                 np.rint(corrected, out=corrected)
@@ -451,23 +478,23 @@ class TiffDirectReader(reg.PlateReader):
 
         if self.mode == "mip":
             if img.ndim == 3:
-                return self._finalize_image(np.max(img, axis=0))
-            return self._finalize_image(img)
+                return self._finalize_image(np.max(img, axis=0), series)
+            return self._finalize_image(img, series)
 
         if self.mode == "stack":
             if img.ndim == 3:
                 z_index = min(c, self.z_depth - 1)
-                return self._finalize_image(img[z_index, :, :])
-            return self._finalize_image(img)
+                return self._finalize_image(img[z_index, :, :], series)
+            return self._finalize_image(img, series)
 
         if self.mode == "slice":
             if img.ndim == 3:
-                return self._finalize_image(img[self.slice_index - 1, :, :])
+                return self._finalize_image(img[self.slice_index - 1, :, :], series)
             if self.slice_index != 1:
                 raise ValueError(f"2D input only supports slice_index=1: {full_path}")
-            return self._finalize_image(img)
+            return self._finalize_image(img, series)
 
-        return self._finalize_image(img)
+        return self._finalize_image(img, series)
 
 
 class DirectAligner:
@@ -498,6 +525,8 @@ def main():
     args = parser.parse_args()
     do_make_3d = args.make_3d.lower() == "true"
     slice_indices = parse_slice_indices(args.slice_indices)
+    if args.flat_field_border < 0:
+        parser.error("--flat_field_border must not be negative")
     rotate90 = args.rotate90
     transform_spec = None
     canvas_origin = None
@@ -656,6 +685,7 @@ def main():
         output_format=args.output_format,
         tile_transform=tile_transform,
         flat_field=flat_field,
+        flat_field_border=args.flat_field_border,
     )
     aligner_2d = DirectAligner(reader_2d, canvas_origin, canvas_shape)
 
@@ -680,6 +710,7 @@ def main():
             output_format=args.output_format,
             tile_transform=tile_transform,
             flat_field=slice_flat_field,
+            flat_field_border=args.flat_field_border,
         )
         aligner_slice = DirectAligner(reader_slice, canvas_origin, canvas_shape)
 
@@ -707,6 +738,7 @@ def main():
             output_format=args.output_format,
             tile_transform=tile_transform,
             flat_field=slice_flat_field,
+            flat_field_border=args.flat_field_border,
         )
         aligner_3d = DirectAligner(reader_3d, canvas_origin, canvas_shape)
 
