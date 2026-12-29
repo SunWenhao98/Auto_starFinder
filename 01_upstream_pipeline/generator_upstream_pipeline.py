@@ -563,6 +563,7 @@ STEP_SPECS = {
             ("if_background_stitching_workdir", "--stitching_workdir"),
             ("if_background_channel_dir_prefix", "--channel_dir_prefix"),
             ("if_background_input_config", "--input_config"),
+            ("if_background_canvas_mode", "--canvas_mode"),
             ("if_background_tile_transform_json", "--tile_transform_json"),
             ("if_background_stitch_result_dirname", "--stitch_result_dirname"),
             ("if_background_mosaic_prefix", "--mosaic_prefix"),

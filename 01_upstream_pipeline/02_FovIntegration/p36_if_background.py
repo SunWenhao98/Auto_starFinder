@@ -54,6 +54,7 @@ def parse_args() -> argparse.Namespace:
         "--flat_field_manifest", type=Path, help="flat field list given to step 32 (profiles.csv of 33)"
     )
     parser.add_argument("--output_prefix", required=True)
+    parser.add_argument("--canvas_mode", choices=("joint", "ref", "round"), default="joint", help="canvas of step 32")
     parser.add_argument("--slice_index", type=int, default=23, help="z slice to stitch, counted from 1")
     parser.add_argument("--margin_px", type=int, default=512, help="margin taken from the neighbouring fields")
     parser.add_argument("--pixel_size_um", type=float, default=0.142)
@@ -109,12 +110,38 @@ def flat_field_borders(manifest: Path | None, mosaic_prefix: Path) -> dict[str, 
         return borders
     with manifest.open(newline="", encoding="utf-8") as handle:
         rows = [row for row in csv.DictReader(handle) if row["round"] == "IF" and row["channel"] in borders]
+    if sorted(row["channel"] for row in rows) != sorted(borders):
+        raise ValueError(f"Expected one IF flat-field assignment for each of {list(borders)} in {manifest}")
     for row in rows:
-        used = load_flat_field(f"{mosaic_prefix}_{row['channel']}_flatfield.tif")
-        if not np.allclose(load_flat_field(manifest.parent / row["profile_tif"]), used, rtol=1e-4):
-            raise ValueError(f"step 32 used another flat field for {row['channel']} than the one in {manifest}")
-        borders[row["channel"]] = int(row.get("border_pixels") or 0)
+        channel = row["channel"]
+        for key, suffix in (("profile_tif", "flatfield"), ("slice_profile_tif", "slice_flatfield")):
+            used = load_flat_field(f"{mosaic_prefix}_{channel}_{suffix}.tif")
+            profile = load_flat_field(manifest.parent / row[key].strip())
+            if profile.shape != used.shape or not np.allclose(profile, used, rtol=1e-4):
+                raise ValueError(f"Step 32 used another {key} for {channel} than the one in {manifest}")
+        borders[channel] = int(row.get("border_pixels") or 0)
     return borders
+
+
+def if_canvas(mode: str, summary: Path, prefix: Path) -> dict:
+    """Joint uses step 31 bounds. Step 32 records separate bounds for ref and round."""
+    if mode == "joint":
+        data = json.loads(summary.read_text(encoding="utf-8"))
+    else:
+        canvases = []
+        for marker in MARKERS:
+            path = Path(f"{prefix}_{marker}_canvas.json")
+            channel = json.loads(path.read_text(encoding="utf-8"))
+            if channel["canvas_mode"] != mode or channel["round_name"] != "IF":
+                raise ValueError(f"Expected IF {mode} canvas: {path}")
+            canvases.append(channel)
+        data = canvases[0]
+        for key in ("canvas_origin_yx", "canvas_shape_yx", "rotate90"):
+            if any(channel[key] != data[key] for channel in canvases[1:]):
+                raise ValueError(f"IF markers use different {key} in step 32")
+    if data["rotate90"]:
+        raise ValueError("IF background removal requires unrotated input")
+    return {key: data[key] for key in ("canvas_origin_yx", "canvas_shape_yx")}
 
 
 # ---- the stages
@@ -211,6 +238,8 @@ def main() -> None:
         "tile_config": str(work / args.input_config),
         "tile_transform_json": str(work / args.tile_transform_json),
         "mosaic_prefix": str(results / args.mosaic_prefix),
+        "canvas_mode": args.canvas_mode,
+        "canvas": if_canvas(args.canvas_mode, work / args.tile_transform_json, results / args.mosaic_prefix),
         "flat_field_border_px": flat_field_borders(args.flat_field_manifest, results / args.mosaic_prefix),
         "output_dir": str(output),
         "output_prefix": args.output_prefix,
@@ -237,7 +266,6 @@ def main() -> None:
     ends = (
         "_2d.ome.tif",
         f"_z{args.slice_index:03d}_2d.ome.tif",
-        "_canvas.json",
         "_flatfield.tif",
         "_slice_flatfield.tif",
     )
@@ -250,6 +278,10 @@ def main() -> None:
         )
     with tifffile.TiffFile(files[0][0]) as tif:
         slices = max(tif.series[0].shape[0], 1) if len(tif.series[0].shape) > 2 else 1
+    if args.positions:
+        unknown = set(args.positions).difference(places)
+        if unknown:
+            raise ValueError(f"Requested positions absent from the IF layout: {sorted(unknown)}")
     chosen = [p for p in positions if p in args.positions] if args.positions else positions
     todo = [p for p in chosen if not (output / "fields" / f"Position{p:03d}" / "done").exists()]
     cpus, memory = node()

@@ -25,6 +25,7 @@ Options:
   --channel_dir_prefix PREFIX  (default IF/raw-)
   --input_config NAME          (default TileConfiguration.registered.IF.AshlarJoint.txt)
   --stitch_result_dirname NAME (default stitching_results)
+  --canvas_mode joint|ref|round   same canvas as step 32 (default joint)
   --slice_index INT            slice to stitch, counted from 1 (default 23)
   --margin_px INT              margin taken from the neighbouring fields (default 512)
   --pixel_size_um FLOAT        (default 0.142)
@@ -49,6 +50,7 @@ OUTPUT_PREFIX=""
 CHANNEL_DIR_PREFIX="IF/raw-"
 INPUT_CONFIG="TileConfiguration.registered.IF.AshlarJoint.txt"
 STITCH_RESULT_DIRNAME="stitching_results"
+CANVAS_MODE="joint"
 SLICE_INDEX="23"
 MARGIN_PX="512"
 PIXEL_SIZE_UM="0.142"
@@ -72,6 +74,7 @@ while [[ $# -gt 0 ]]; do
         --channel_dir_prefix) CHANNEL_DIR_PREFIX="$2"; shift 2 ;;
         --input_config) INPUT_CONFIG="$2"; shift 2 ;;
         --stitch_result_dirname) STITCH_RESULT_DIRNAME="$2"; shift 2 ;;
+        --canvas_mode) CANVAS_MODE="$2"; shift 2 ;;
         --slice_index) SLICE_INDEX="$2"; shift 2 ;;
         --margin_px) MARGIN_PX="$2"; shift 2 ;;
         --pixel_size_um) PIXEL_SIZE_UM="$2"; shift 2 ;;
@@ -126,6 +129,7 @@ echo "[PARAM] STITCH_RESULT_DIRNAME=${STITCH_RESULT_DIRNAME}"
 echo "[PARAM] MOSAIC_PREFIX=${MOSAIC_PREFIX}"
 echo "[PARAM] FLAT_FIELD_MANIFEST=${FLAT_FIELD_MANIFEST}"
 echo "[PARAM] OUTPUT_PREFIX=${OUTPUT_PREFIX}"
+echo "[PARAM] CANVAS_MODE=${CANVAS_MODE}"
 echo "[PARAM] SLICE_INDEX=${SLICE_INDEX}"
 echo "[PARAM] MARGIN_PX=${MARGIN_PX}"
 echo "[PARAM] PIXEL_SIZE_UM=${PIXEL_SIZE_UM}"
@@ -148,6 +152,7 @@ PY_ARGS=(
     --stitch_result_dirname "$STITCH_RESULT_DIRNAME"
     --mosaic_prefix "$MOSAIC_PREFIX"
     --output_prefix "$OUTPUT_PREFIX"
+    --canvas_mode "$CANVAS_MODE"
     --slice_index "$SLICE_INDEX"
     --margin_px "$MARGIN_PX"
     --pixel_size_um "$PIXEL_SIZE_UM"

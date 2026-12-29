@@ -8,9 +8,11 @@
 2. `33` 估计平场，`flat_field_pooling = tissue`（去掉跟着视野走的淡网格），`flat_field_slice_projection = mean`（要有单层平场）。
 3. `32` 拼图，`ashlar_joint_mosaic_flat_field_manifest` 填 33 写出的 `profiles.csv`，`ashlar_joint_mosaic_zero_safe_blend = true`，`slice_indices` 里要有下面要拼的那一层（默认 23）。
 
-36 默认读 32 用的那份平场清单，判断和拼合都用同一份平场，没有邻居的那一侧也按 32 的办法处理（清单里的 `border_pixels`）。清单和拼图对不上会报错。
+同一 JOB 内，36 默认继承 32 的工作目录、画布模式、像素尺寸和输入前缀。分开提交时，在 36 的 JOB 中填入实际的 32 配置。直接运行时用 `--canvas_mode` 指定模式。默认 `joint` 从 31 的 summary 取画布原点和尺寸，`ref` 和 `round` 从 32 的三个 IF 标记对应的 `*_canvas.json` 读取相同的画布。
 
-已经拼好、手边没有清单的样本，自己写一份就行，列名和 `profiles.csv` 一样：`profile_tif`、`slice_profile_tif` 填拼图旁边保存的 `_flatfield.tif`、`_slice_flatfield.tif`；`border_pixels`，用 `tissue` 估的平场填 254，用 `all` 估的留空。
+36 默认读 32 使用的平场清单。提供清单时，IF 的 DAPI、561-CA9、488-CD144、647-CD31 各需一行。程序分别核对 MIP 和单层平场与 32 留存的平场。无邻居边缘的处理宽度由清单的 `border_pixels` 决定，无法从保存的平场图反推。
+
+已经拼好、手边没有清单的样本，自己写一份就行，列名和 `profiles.csv` 一样：`profile_tif`、`slice_profile_tif` 填拼图旁边保存的 `_flatfield.tif`、`_slice_flatfield.tif`；`border_pixels` 按各通道实际使用的值填写，`tissue` 填 254，`all` 和组织稀疏而退回 `all` 的通道留空。
 
 ## 运行
 
@@ -20,7 +22,7 @@ INI 的 JOB 里打开 `run_if_background = true`，由 `generator_upstream_pipel
 
 - `output_root`：留空写到 `<拼接目录>/if_background`；填一个目录就写到 `<目录>/<样本名>`。
 - `flat_field_manifest`：平场清单，默认和 32 用同一份；留空表示平场没有暗框要另外处理。
-- `positions`：只算指定的几个视野，不拼图。新样本可以先这样看一眼。
+- `positions` 只算指定视野，不拼图。使用完整的 Position 数字编号，其中任一编号不在 IF 布局内会报错。
 - `settings_json`、`recalibrate`：换一份参数，或者重新测参数。
 
 ## 调用链
@@ -76,6 +78,7 @@ GBM001–031 现有的结果是用旧平场判断、用 `tissue` 平场拼合的
 
 ## 已知限制
 
+- 当前使用未旋转、连续存储的 `uint8` IF 堆栈，视野为 2048 × 2048，XY 采样间隔 0.142 µm，Z 步长 0.3386 µm。`pixel_size_um` 仅用于 OME 元数据，修改它不会改变判定规则的物理尺度。其他采样条件需重新验证。
 - 第 4–7 批（GBM010–028）的 CD31 底色重，淡血管会丢或断开；看血管形态以 CD144 为准。
 - 规则是按这三个标记写的，换标记要重新验证。
 - 留下的像素里仍含那里的底色，比较亮度时要注意。

@@ -56,8 +56,8 @@ def main() -> None:
     suffix = "" if projection == "mip" else f"_z{RUN['slice_index']:03d}"
     with tifffile.TiffFile(f"{RUN['mosaic_prefix']}_{marker}{suffix}_2d.ome.tif") as tif:
         raw = np.squeeze(tif.series[0].levels[0].asarray())
-    canvas = json.loads(Path(f"{RUN['mosaic_prefix']}_{marker}_canvas.json").read_text(encoding="utf-8"))
-    if raw.dtype != np.uint8 or tuple(canvas["canvas_shape_yx"]) != raw.shape or canvas["rotate90"]:
+    canvas = RUN["canvas"]
+    if raw.dtype != np.uint8 or tuple(canvas["canvas_shape_yx"]) != raw.shape:
         raise ValueError(f"step 32 mosaic and canvas file do not fit: {raw.dtype} {raw.shape} {canvas}")
     say(RUN["sample"], marker, projection, "step 32 mosaic", raw.shape)
 
@@ -74,7 +74,7 @@ def main() -> None:
     light, area = np.zeros(raw.shape, np.uint8), np.zeros(raw.shape, np.uint8)
     light_seen, area_seen = np.zeros(raw.shape, bool), np.zeros(raw.shape, bool)
     for field, open_side in zip(fields, sides):
-        position = int(field["filename"][8:11])
+        position = int(Path(field["filename"]).stem.removeprefix("Position"))
         data = np.load(Path(RUN["output_dir"]) / "fields" / f"Position{position:03d}" / "clean.npz")
         place = np.array([field["y"], field["x"]]) - canvas["canvas_origin_yx"]
         value = data[f"{projection}|{marker}"]

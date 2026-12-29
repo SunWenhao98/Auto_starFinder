@@ -387,7 +387,8 @@ def main():
             try:
                 estimated = estimate_tissue_flat_fields(paths, sigma=sigma, **options)
             except SparseTissueError as error:
-                print(f"WARNING: {role}/{channel} falls back to --pooling all; {error}")
+                print(f"WARNING: {role}/{channel} falls back to --pooling all "
+                      f"(sigma={DEFAULT_SIGMA:g} sensor pixels); {error}")
         border = BORDER_PIXELS if estimated else ""
         if not estimated:
             estimated = estimate_flat_fields(paths, sigma=DEFAULT_SIGMA if tissue else sigma, **options)

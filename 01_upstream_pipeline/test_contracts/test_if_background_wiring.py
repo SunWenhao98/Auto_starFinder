@@ -56,11 +56,16 @@ def generate(tmp_path, **job):
 
 
 def test_step_follows_the_joint_mosaic_and_reads_its_outputs(tmp_path):
-    script, argv = generate(tmp_path, ashlar_joint_mosaic_output_prefix="joint_round001")
+    script, argv = generate(
+        tmp_path, ashlar_joint_mosaic_output_prefix="joint_round001",
+        ashlar_joint_mosaic_stitching_workdir="25_joint_stitch_Ashlar", ashlar_joint_mosaic_canvas_mode="round",
+    )
     assert argv[4] == "${ASHLAR_JOINT_MOSAIC_JOB_ID}"
     assert "logs036_if_background" in script
     value = lambda flag: argv[argv.index(flag) + 1]  # noqa: E731
     assert value("--mosaic_prefix") == "joint_round001"
+    assert value("--stitching_workdir") == "25_joint_stitch_Ashlar"
+    assert value("--canvas_mode") == "round"
     assert value("--output_prefix") == "GBM025"
     assert value("--output_root") == ""
     assert value("--slice_index") == "23"
@@ -89,15 +94,15 @@ def test_fields_get_the_flat_field_of_step_32(tmp_path, monkeypatch):
     y, x = np.ogrid[:side, :side]
     edge = np.minimum(np.minimum(y, side - 1 - y), np.minimum(x, side - 1 - x))
     profile = (1 + y / 9000 + x / 7000 - 0.1 * (edge < border)).astype(np.float32)
-    for name in ("estimated.tif", f"joint_{marker}_flatfield.tif", f"joint_{marker}_slice_flatfield.tif"):
-        tifffile.imwrite(tmp_path / name, profile)
+    tifffile.imwrite(tmp_path / "estimated.tif", profile)
     manifest = tmp_path / "profiles.csv"
-    manifest.write_text(
-        "round,channel,profile_tif,slice_profile_tif,border_pixels\n"
-        f"ref,refDAPI,not_needed.tif,,{border}\n"
-        f"IF,{marker},estimated.tif,,{border}\n",
-        encoding="utf-8",
-    )
+    header = "round,channel,profile_tif,slice_profile_tif,border_pixels\n"
+    rows = []
+    for channel in ("DAPI", *MARKERS):
+        for suffix in ("flatfield", "slice_flatfield"):
+            (tmp_path / f"joint_{channel}_{suffix}.tif").symlink_to("estimated.tif")
+        rows.append(f"IF,{channel},estimated.tif,estimated.tif,{border if channel == marker else ''}\n")
+    manifest.write_text(header + "".join(rows), encoding="utf-8")
     places = {1: (0, 0), 4: (1846, 3), 5: (-2, 1846)}
     config = tmp_path / "tiles.txt"
     lines = [f"Position{p:03d}.tif; ; ({x}.0, {y}.0)" for p, (x, y) in places.items()]
@@ -124,9 +129,16 @@ def test_fields_get_the_flat_field_of_step_32(tmp_path, monkeypatch):
         np.testing.assert_allclose(source.flat("", marker, position), expected, rtol=1e-5)
     assert not np.allclose(source.flat("", marker, 4), source.flat("", marker, 5))
 
-    tifffile.imwrite(tmp_path / f"joint_{marker}_flatfield.tif", np.ones((side, side), np.float32))
-    with pytest.raises(ValueError, match="another flat field"):
-        p36.flat_field_borders(manifest, tmp_path / "joint")
+    for invalid in (rows[:-1], rows + rows[:1]):
+        manifest.write_text(header + "".join(invalid), encoding="utf-8")
+        with pytest.raises(ValueError):
+            p36.flat_field_borders(manifest, tmp_path / "joint")
+
+    tifffile.imwrite(tmp_path / "other.tif", np.ones((side, side), np.float32))
+    for columns in ("estimated.tif,other.tif", "other.tif,estimated.tif"):
+        manifest.write_text(header + "".join(rows).replace("estimated.tif,estimated.tif", columns, 1))
+        with pytest.raises(ValueError):
+            p36.flat_field_borders(manifest, tmp_path / "joint")
 
 
 def test_wrapper_accepts_every_generated_option(tmp_path):
