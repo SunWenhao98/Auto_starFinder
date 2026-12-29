@@ -83,7 +83,7 @@ canvas_shape_yx = ceil(max(all_tile_positions + tile_size) - canvas_origin_yx)
 
 ## 33 平场估计与 32 出图选项
 
-`33_estimate_flat_field.sh` 支持独立运行，也可在 INI 通过 `run_estimate_flat_field` 启用。配置提供 `flat_field_input_manifest`、`flat_field_output_dir` 和 `flat_field_sigma`，同一 JOB 启用 32 时，生成器为 32 建立依赖。输入 CSV 每行对应一个已选 FOV 的单通道原始 TIFF，包含 `round,channel,source_tiff`。`round` 使用 `ref`、`IF` 或 `seqE`，例如 `IF,647-CD31,/path/to/tile.tif`。仅把同一采集设置下可共用校正的影像列在同一份清单中，实际参考轮（如 round001 和 round005）使用各自的校准集。
+`33_estimate_flat_field.sh` 支持独立运行，也可在 INI 通过 `run_estimate_flat_field` 启用。配置提供 `flat_field_input_manifest`、`flat_field_output_dir`、`flat_field_pooling` 和 `flat_field_sigma`，同一 JOB 启用 32 时，生成器为 32 建立依赖。输入 CSV 每行对应一个已选 FOV 的单通道原始 TIFF，包含 `round,channel,source_tiff`。`round` 使用 `ref`、`IF` 或 `seqE`，例如 `IF,647-CD31,/path/to/tile.tif`。仅把同一采集设置下可共用校正的影像列在同一份清单中，实际参考轮（如 round001 和 round005）使用各自的校准集。
 
 33 逐 FOV 做 MIP，按轮次和通道合并均值，经高斯平滑后写出均值为 1 的二维 profile 和 `profiles.csv`。`--output_dir` 指向新的项目目录。32 使用下面的可选设置；没有分配 profile 的通道沿用原始灰度。相对 `profile_tif` 路径以清单目录为基准。
 
@@ -97,6 +97,24 @@ ashlar_joint_mosaic_canvas_mode = joint
 平场在传感器 XY 方向应用，随后才旋转和重放轮次变换。每个校正通道的输出前缀旁保存实际使用的 `_flatfield.tif`。`p32` 的 `--flat_field auto` 从当前 config 实际消费的 FOV 估计，供同样本诊断。
 
 单层图和 3D 堆栈可以另用一份平场。设 `flat_field_slice_projection = mean`（即 33 的 `--slice_projection mean`）后，33 还会对每个 FOV 沿 z 取平均，按同样方式合并、平滑，写到 `mean_projection/<round>/<channel>.tif`，并在 `profiles.csv` 增加 `slice_profile_tif` 列。32 读到这一列，就用它校正指定切片和 3D 输出，MIP 仍用 `profile_tif`；输出前缀旁另存 `_slice_flatfield.tif`。原因是稀疏通道的 MIP 每个像素只取最亮的一层，亮的地方和暗的地方差别被压小，估出的平场偏平，拿来校正单层图会校不够；沿 z 的平均值跟照明强度成正比，更接近单层图实际受到的照明。默认 `none` 保持原做法，切片和 3D 也用 MIP 平场；该列为空的通道同样沿用 `profile_tif`。直接调用 `p32` 时用 `--slice_flat_field`：`same`（默认，与 `--flat_field` 相同）、`none`、`auto`（从当前 config 的 FOV 沿 z 平均估计）或 TIFF 路径。
+
+拼图里留有跟着视野走的淡网格（视野边上暗一圈，或每个视野都从一侧到另一侧慢慢变亮）时，设 `flat_field_pooling = tissue`（33 的 `--pooling tissue`）。网格来自平场本身不准，原因有三个：
+
+- 默认的 `all` 把所有像素直接平均，切片外的空玻璃和组织的疏密也算了进去，平场带上了切片的摆放形状，每个视野都会朝一侧变亮。
+- 相邻视野的重叠区多曝光一次，被漂白得更暗，每个视野靠邻居的边上有一圈暗框，内边界很陡（2048 px 的 Leica 视野、重叠约 202 px 时，框宽最多约 240 px）。σ=64 的平滑把这条边抹开，框的内侧就留下一条线。
+- 切片外缘没有邻居的那一侧没有被漂白，也一起平均，框就估浅了。
+
+`tissue` 只统计有组织的小块，每个视野先除以自己的亮度，过亮的点封顶，各视野之间去掉最高和最低各 15 % 再平均，平滑默认 σ=4；没有邻居的那一侧，最外 254 px 不参与统计。`flat_field_sigma` 留空就用各自的默认值（`all` 为 64，`tissue` 为 4）。
+
+用 `tissue` 时清单要多一列 `joint_summary`，填 31 写出的 `<prefix>_summary.json`，33 从中读取该轮各视野的位置，判断哪一侧没有邻居。`source_tiff` 填拼接目录里的 tile（如 `IF/raw-647-CD31/Position001.tif`），文件名要跟 summary 对得上。`profiles.csv` 会多一列 `border_pixels`，32 读到后，没有邻居的那一侧不再按暗框去提亮，改用框内侧的平场值；直接调用 `p32` 时用 `--flat_field_border 254`。输出前缀旁保存的 `_flatfield.tif` 仍是未改动的平场。
+
+`flat_field_slice_planes`（`--slice_planes`）限定沿 z 平均用哪几层。只出第 23 层时，`21-25` 比全部 45 层平均略准；信号很弱的通道 5 层不够亮，留空用全部层更稳。
+
+2026-12-25 用 GBM006、008、021、027 的 647-CD31 比较过，网格的起伏（把所有视野叠在一起平均，看一侧到另一侧的亮度差）MIP 从 2.7–16.3 % 降到 0.8–1.6 %，第 23 层从 6.0–18.9 % 降到 1.0–5.8 %；同一张图上随机取位置，起伏本来就有 1–2 %（MIP）和 2–5 %（第 23 层）。信号较暗的 GBM006 和 008，第 23 层上下方向比随机位置还略高 1–2 %。其他通道用 GBM027 核对过平场：相邻视野的重叠处拍的是同一块组织，校正后两边应当一样亮，亮度比用原平场是 0.89–0.97，用 `tissue` 是 0.99–1.05（IF 四个通道、参考轮和 seqE 的 DAPI）；整张拼图还没有逐一看。
+
+点状、稀疏的通道（如 GBM027 seqE 的 561-GTrb 和 647-GCnt）组织块太少，传感器上有的位置不到 10 个视野可用，33 会对该通道的 MIP 和单层平场一起退回 `all`，固定采用 σ=64（即使显式指定了其他 σ），实际值随 `WARNING` 写入日志，`border_pixels` 留空，不影响清单里的其他通道。
+
+`all` 仍是默认，结果跟原来逐像素相同；`p32` 的 `--flat_field auto` 也仍按 `all` 估计。
 
 融合取整可单独打开，用于整数重叠区域的舍入对照。轮次旋转后的重采样和 `output_format` 的位深转换都四舍五入，不截断。
 

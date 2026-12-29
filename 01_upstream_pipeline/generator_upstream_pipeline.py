@@ -86,6 +86,7 @@ STEP_ORDER = (
     "prepare_moveimages", "fiji_stitch_mosaic", "ashlar_stitch_mosaic",
     "pyreg", "matreg", "reg_compare", "transform_apply",
     "ashlar_mst_stitch", "ashlar_joint_stitch", "estimate_flat_field", "ashlar_joint_mosaic", "mosaic_display",
+    "if_background",
     "cellreads_integration", "csv_to_count_matrix",
 )
 STEP_SPECS = {
@@ -504,8 +505,10 @@ STEP_SPECS = {
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
         optional_args=(
+            ("flat_field_pooling", "--pooling"),
             ("flat_field_sigma", "--sigma"),
             ("flat_field_slice_projection", "--slice_projection"),
+            ("flat_field_slice_planes", "--slice_planes"),
         ),
     ),
     "ashlar_joint_mosaic": StepSpec(
@@ -552,6 +555,32 @@ STEP_SPECS = {
         log_root_key="stitch_log",
         script_dir_from_wrapper=True,
         optional_args=(("mosaic_display_png_only", "--png_only"),),
+    ),
+    "if_background": StepSpec(
+        "run_if_background", "script_if_background",
+        "if_background", "single", "if_background", "logs036_if_background",
+        CONDA_SH_ARG + COMMON_ARGS + (
+            ("if_background_stitching_workdir", "--stitching_workdir"),
+            ("if_background_channel_dir_prefix", "--channel_dir_prefix"),
+            ("if_background_input_config", "--input_config"),
+            ("if_background_canvas_mode", "--canvas_mode"),
+            ("if_background_tile_transform_json", "--tile_transform_json"),
+            ("if_background_stitch_result_dirname", "--stitch_result_dirname"),
+            ("if_background_mosaic_prefix", "--mosaic_prefix"),
+            ("if_background_output_root", "--output_root"),
+            ("if_background_output_prefix", "--output_prefix"),
+            ("if_background_slice_index", "--slice_index"),
+            ("if_background_margin_px", "--margin_px"),
+            ("if_background_pixel_size_um", "--pixel_size_um"),
+        ),
+        log_root_key="stitch_log",
+        script_dir_from_wrapper=True,
+        optional_args=(
+            ("if_background_flat_field_manifest", "--flat_field_manifest"),
+            ("if_background_settings_json", "--settings_json"),
+            ("if_background_recalibrate", "--recalibrate"),
+            ("if_background_positions", "--positions"),
+        ),
     ),
     "cellreads_integration": StepSpec(
         "run_cellreads_integration", "script_cellreads_integration",

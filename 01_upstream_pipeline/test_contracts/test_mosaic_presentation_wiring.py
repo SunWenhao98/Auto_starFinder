@@ -49,8 +49,10 @@ def test_generated_joint_mosaic_waits_for_flat_field_estimation(tmp_path):
         "run_estimate_flat_field": "true",
         "flat_field_input_manifest": str(manifest),
         "flat_field_output_dir": str(profiles),
-        "flat_field_sigma": "64",
+        "flat_field_pooling": "tissue",
+        "flat_field_sigma": "4",
         "flat_field_slice_projection": "mean",
+        "flat_field_slice_planes": "21-25",
         "run_ashlar_joint_mosaic": "true",
         "ashlar_joint_mosaic_flat_field_manifest": str(profiles / "profiles.csv"),
     }
@@ -77,8 +79,10 @@ def test_generated_joint_mosaic_waits_for_flat_field_estimation(tmp_path):
     mosaic_argv = shlex.split(mosaic.split(")\n", 1)[0].replace("\\\n", ""))
     assert estimator_argv[estimator_argv.index("--input_manifest") + 1] == str(manifest)
     assert estimator_argv[estimator_argv.index("--output_dir") + 1] == str(profiles)
-    assert estimator_argv[estimator_argv.index("--sigma") + 1] == "64"
+    assert estimator_argv[estimator_argv.index("--pooling") + 1] == "tissue"
+    assert estimator_argv[estimator_argv.index("--sigma") + 1] == "4"
     assert estimator_argv[estimator_argv.index("--slice_projection") + 1] == "mean"
+    assert estimator_argv[estimator_argv.index("--slice_planes") + 1] == "21-25"
     assert mosaic_argv[4] == "${FLAT_FIELD_JOB_ID}"
     assert mosaic_argv[mosaic_argv.index("--flat_field_manifest") + 1] == str(profiles / "profiles.csv")
 

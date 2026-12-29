@@ -151,6 +151,39 @@ class JointMosaicRenderOptions(unittest.TestCase):
         np.testing.assert_array_equal(tifffile.imread(self.root / "auto_2d.ome.tif"), volume.max(axis=0))
         self.assertFalse((self.root / "auto_flatfield.tif").exists())
 
+    def test_flat_field_border_spares_the_tile_sides_without_a_neighbour(self):
+        height, width, border = 96, 120, 8
+        profile = np.full((height, width), 0.5, dtype=np.float32)
+        profile[border:-border, border:-border] = 1
+        tifffile.imwrite(self.root / "profile.tif", profile)
+        for name in ("Position001.tif", "Position002.tif"):
+            self.write_tile(name, np.stack([np.full((height, width), v, np.uint8) for v in (100, 80)]))
+        for turn, tile_width, step in (((), width, 100), (("--rotate90",), height, 76)):
+            with self.subTest(options=turn):
+                self.write_config(self.config, [("Position001.tif", 0, 0), ("Position002.tif", 0, step)])
+                options = (
+                    "--flat_field", self.root / "profile.tif", "--slice_indices", "2",
+                    "--make_3d", "true", *turn,
+                )
+                name = "turned" if turn else "plain"
+                self.render(f"{name}_as_is", *options)
+                self.render(f"{name}_border", *options, "--flat_field_border", border)
+                level = 1 / profile.mean()
+                for suffix, value in (("2d", 100), ("z002_2d", 80), ("3d", np.array([[[100]], [[80]]]))):
+                    expected = np.rint(value / level)
+                    as_is = tifffile.imread(self.root / f"{name}_as_is_{suffix}.ome.tif")
+                    spared = tifffile.imread(self.root / f"{name}_border_{suffix}.ome.tif")
+                    self.assertTrue((as_is[..., :border, :step] > 1.9 * expected).all())
+                    # Only the sides the two tiles share keep the correction of the border.
+                    outside = np.delete(spared, np.s_[step:tile_width], axis=-1)
+                    np.testing.assert_array_equal(outside, np.broadcast_to(expected, outside.shape))
+                    self.assertTrue((spared[..., step:tile_width] > expected).any())
+                np.testing.assert_array_equal(
+                    tifffile.imread(self.root / f"{name}_border_flatfield.tif"),
+                    tifffile.imread(self.root / f"{name}_as_is_flatfield.tif"),
+                )
+        self.render("negative", "--flat_field_border", "-1", expect_success=False)
+
     def test_auto_uses_tiles_selected_by_configuration_and_channel(self):
         self.write_config(self.config, [("Position001_ch03.tif", 0, 0)])
         pixels = np.full((16, 18), 100, dtype=np.uint16)

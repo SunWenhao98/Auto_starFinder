@@ -44,6 +44,7 @@ def wrapper_runtime(tmp_path: Path) -> tuple[Path, list[str], dict[str, str]]:
         "p30_ashlar_stitch_mst.py",
         "p31_ashlar_stitch_joint.py",
         "p32_ashlar_stitch_mosaic_joint.py",
+        "p33_estimate_flat_field.py",
     ):
         (script_dir / runner).touch()
     conda_sh = tmp_path / "conda.sh"
@@ -85,6 +86,8 @@ def wrapper_runtime(tmp_path: Path) -> tuple[Path, list[str], dict[str, str]]:
             }
             if "--seqe_dir" in options:
                 outputs["seqe"] = output_dir / options["--seqe_config_name"]
+        elif runner.startswith("p33_"):
+            outputs = {"profiles": Path(options["--output_dir"]) / "profiles.csv"}
         else:
             outputs = {"image": Path(options["--output_image_prefix"] + "_2d.ome.tif")}
             if "--registered_config_file" in options:
@@ -452,7 +455,7 @@ def test_joint_mosaic_uses_round_specific_flat_field_and_shared_options(wrapper_
         for call in calls
     )
     assert {call["--ref_canvas_config"] for call in calls} == {str(work_dir / "joint_ref.txt")}
-    assert not any("--slice_flat_field" in call for call in calls)
+    assert not any("--slice_flat_field" in call or "--flat_field_border" in call for call in calls)
 
 
 def test_joint_mosaic_passes_slice_profiles_only_where_listed(wrapper_runtime):
@@ -477,6 +480,53 @@ def test_joint_mosaic_passes_slice_profiles_only_where_listed(wrapper_runtime):
     assert len(calls) == 7
     assert corrected == {"IF": str(work_dir / "IF field.tif"), "seqE": str(work_dir / "seqE field.tif")}
     assert sliced == {"IF": str(work_dir / "mean_projection" / "IF" / "DAPI field.tif")}
+
+
+def test_joint_mosaic_passes_the_border_of_tissue_profiles(wrapper_runtime):
+    work_dir, common, environment = wrapper_runtime
+    manifest = work_dir / "profiles.csv"
+    manifest.write_text(
+        "round,channel,profile_tif,slice_profile_tif,border_pixels\n"
+        "IF,DAPI,IF field.tif,IF slice.tif,254\n"
+        "IF,647-CD31,CD31 field.tif,CD31 slice.tif,\n"
+        "seqE,DAPI,seqE field.tif,,254\n",
+        encoding="utf-8",
+    )
+    result = run_wrapper(
+        "32_ashlar_stitch_mosaic_joint.sh", common,
+        ["--channel_mode", "LeicaIF", "--input_config", "joint_IF.txt",
+         "--seqe_channel_dir_prefix", "seqE/raw-", "--flat_field_manifest", manifest.name],
+        environment,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = {
+        (call["options"]["--round_name"], Path(call["options"]["--input_dir"]).name): call["options"]
+        for call in read_calls(Path(environment["CAPTURE"]))
+    }
+    flags = ("--flat_field", "--slice_flat_field", "--flat_field_border")
+    given = {key: [options[flag] for flag in flags if flag in options] for key, options in calls.items()}
+    assert {key: values for key, values in given.items() if values} == {
+        ("IF", "raw-DAPI"): [str(work_dir / "IF field.tif"), str(work_dir / "IF slice.tif"), "254"],
+        ("IF", "raw-647-CD31"): [str(work_dir / "CD31 field.tif"), str(work_dir / "CD31 slice.tif")],
+        ("seqE", "raw-DAPI"): [str(work_dir / "seqE field.tif"), "254"],
+    }
+
+
+def test_flat_field_wrapper_forwards_only_the_options_given(wrapper_runtime):
+    work_dir, common, environment = wrapper_runtime
+    base = common[common.index("--script_dir"):] + ["--input_manifest", "tiles.csv"]
+    chosen = {
+        "--pooling": "tissue", "--sigma": "8", "--slice_projection": "mean", "--slice_planes": "21-25",
+    }
+    for name, options in (("empty", dict.fromkeys(chosen, "")), ("chosen", chosen)):
+        output = ["--output_dir", str(work_dir / name)]
+        result = run_wrapper(
+            "33_estimate_flat_field.sh", base, [*output, *sum(options.items(), ())], environment,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    empty, forwarded = (call["options"] for call in read_calls(Path(environment["CAPTURE"])))
+    assert set(empty) == {"--input_manifest", "--output_dir"}
+    assert {flag: value for flag, value in forwarded.items() if flag not in empty} == chosen
 
 
 @pytest.mark.parametrize(

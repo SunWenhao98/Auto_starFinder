@@ -43,6 +43,7 @@ GBM006–009 的 A 路线 IF 为 N/A：同号FOV已无法对应配准；这些�
 | `31_ashlar_stitch_joint.sh`、`32_ashlar_stitch_mosaic_joint.sh` | 联合求解三轮坐标并按共画布导出 | ref、IF、seqE 的坐标和拼图 |
 | `33_estimate_flat_field.sh` | 按轮次和通道读取显式原始 FOV 清单 | 二维平场 profile 及供 32 消费的清单 |
 | `35_prepare_mosaic_display.sh` | 每轮读取已经同网格的二维 MIP 通道 | 多通道 OME-TIFF、叠加 PNG 和展示预设 |
+| `36_if_background.sh` | IF 各视野原始图，加上 31 的坐标和 32、33 的拼图与平场 | 去背景后的 CA9、CD144、CD31 拼图，和 32 同一张画布 |
 
 新提交脚本使用 `11a/11b` 入口。旧脚本执行前应按当前完整 INI 重新生成。
 
