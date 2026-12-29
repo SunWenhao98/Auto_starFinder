@@ -306,8 +306,8 @@ def make_settings() -> None:
         "thresholds": settings["thresholds"],
     }
     target = Path(RUN["settings_json"])
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    with target.open("x", encoding="utf-8") as handle:
+        json.dump(out, handle, indent=1)
     print("settings written", target, "granule colour", settings["levels"]["granule"], flush=True)
 
 

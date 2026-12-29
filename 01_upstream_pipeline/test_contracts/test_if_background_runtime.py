@@ -126,3 +126,65 @@ def test_mosaics_use_step32_canvas_and_complete_position(if_run, tmp_path, monke
         expected = np.zeros((16 + offset, 32 + offset), np.uint8)
         expected[offset:, 16 + offset:] = 73
         np.testing.assert_array_equal(actual, expected)
+
+
+def test_settings_are_read_only_and_bound_to_sample_and_content(if_run, tmp_path):
+    _, run, calls, _ = if_run
+    external = tmp_path / "external.json"
+    with pytest.raises(FileNotFoundError):
+        run("--settings_json", external, "--positions", "100")
+    assert not external.exists()
+    external.write_text(json.dumps({"sample": "GBM002"}))
+    with pytest.raises(ValueError):
+        run("--settings_json", external, "--positions", "100")
+    assert not calls
+    external.write_text(json.dumps({"sample": "GBM011", "thresholds": {"x": 1}}))
+    run("--settings_json", external, "--positions", "100")
+    external.write_text(json.dumps({"sample": "GBM011", "thresholds": {"x": 2}}))
+    with pytest.raises(ValueError):
+        run("--settings_json", external)
+    assert calls == [100]
+
+
+def test_recalibration_then_resume_without_overwriting_settings_or_mosaics(if_run, tmp_path, monkeypatch):
+    p36, run, calls, output = if_run
+    external = tmp_path / "external.json"
+    original = json.dumps({"sample": "GBM011", "levels": {"k0": 0.2}})
+    external.write_text(original)
+    calibrated = []
+
+    def measure(options, *args):
+        path = Path(options["settings_json"])
+        calibrated.append(path)
+        path.write_text(json.dumps({"sample": "GBM011", "levels": {"k0": 0.3}}))
+
+    monkeypatch.setattr(p36, "make_settings", measure)
+    options = ("--settings_json", external, "--recalibrate")
+    run(*options, "--positions", "100")
+    assert len(calibrated) == 1 and calibrated[0].parent == output
+    assert external.read_text() == original
+    assert calls == [100]
+    run(*options)
+    assert len(calibrated) == 1
+    assert calls[:2] == [100, 1000]
+    assert len(calls) == 8
+    calls.clear()
+    run(*options)
+    assert not calls
+    # A lost summary must not lead to replacement of the surviving image.
+    prefix = output / f"test_{MARKER}_nobg_2d"
+    Path(f"{prefix}.json").unlink()
+    with pytest.raises(FileExistsError):
+        run(*options)
+    assert not calls
+    assert Path(f"{prefix}.ome.tif").read_bytes() == b"image"
+
+
+def test_reject_unrelated_nonempty_directory(if_run):
+    _, run, calls, output = if_run
+    output.mkdir()
+    (output / "foreign").touch()
+    with pytest.raises(FileExistsError):
+        run("--positions", "100")
+    assert not calls
+    assert list(output.iterdir()) == [output / "foreign"]

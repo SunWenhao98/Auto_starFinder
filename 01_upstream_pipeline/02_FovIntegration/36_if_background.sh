@@ -29,8 +29,8 @@ Options:
   --slice_index INT            slice to stitch, counted from 1 (default 23)
   --margin_px INT              margin taken from the neighbouring fields (default 512)
   --pixel_size_um FLOAT        (default 0.142)
-  --settings_json FILE         settings to use; empty = if_background/settings/<sample>.json, measured if there is none
-  --recalibrate BOOL           measure the settings even if there is a file (default false)
+  --settings_json FILE         read-only settings for this sample; default: bundled settings or automatic calibration
+  --recalibrate BOOL           ignore input settings, measure in a new output folder (default false)
   --positions "N N ..."        only these fields, no mosaics (to look at a sample first)
   --script_dir PATH
   --conda_sh PATH

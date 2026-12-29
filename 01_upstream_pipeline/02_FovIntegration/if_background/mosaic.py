@@ -14,6 +14,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import numpy as np
@@ -34,7 +35,6 @@ def say(*words: object) -> None:
 
 def write_pyramid(path: Path, image: np.ndarray) -> None:
     """Tiled OME-TIFF with the writer of step 32; read back and compared before it takes its final name."""
-    part = path.with_name(path.name.replace(".ome.tif", ".part.ome.tif"))
     mosaic = SimpleNamespace(
         shape=image.shape,
         channels=[0],
@@ -44,11 +44,14 @@ def write_pyramid(path: Path, image: np.ndarray) -> None:
             metadata=SimpleNamespace(pixel_dtype=np.dtype(np.uint8), pixel_size=RUN["pixel_size_um"])
         ),
     )
-    p32.PyramidWriter(mosaics=[mosaic], path=str(part), scale=2, tile_size=1024, verbose=False).run()
-    with tifffile.TiffFile(part) as tif:
-        if not np.array_equal(np.squeeze(tif.series[0].levels[0].asarray()), image):
-            raise OSError(f"file differs from the image in memory: {part}")
-    os.replace(part, path)
+    with TemporaryDirectory(dir=path.parent, prefix="if_background_") as directory:
+        part = Path(directory) / path.name
+        p32.PyramidWriter(mosaics=[mosaic], path=str(part), scale=2, tile_size=1024, verbose=False).run()
+        with tifffile.TiffFile(part) as tif:
+            if not np.array_equal(np.squeeze(tif.series[0].levels[0].asarray()), image):
+                raise OSError(f"file differs from the image in memory: {part}")
+        # Publish the verified image without replacing a file that already exists.
+        path.hardlink_to(part)
 
 
 def main() -> None:
@@ -107,7 +110,8 @@ def main() -> None:
     }
     name = f"{RUN['output_prefix']}_{marker}_nobg{suffix}_2d"
     write_pyramid(Path(RUN["output_dir"]) / f"{name}.ome.tif", out)
-    (Path(RUN["output_dir"]) / f"{name}.json").write_text(json.dumps(check, indent=1), encoding="utf-8")
+    with (Path(RUN["output_dir"]) / f"{name}.json").open("x", encoding="utf-8") as handle:
+        json.dump(check, handle, indent=1)
     say("DONE", check)
 
 

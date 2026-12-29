@@ -26,7 +26,7 @@ def main() -> None:
     position = int(sys.argv[1])
     folder = Path(RUN["output_dir"]) / "fields" / f"Position{position:03d}"
     folder.mkdir(parents=True, exist_ok=True)
-    settings = json.loads(Path(RUN["settings_json"]).read_text(encoding="utf-8"))
+    settings = RUN["settings"]
 
     gate = Gate(RUN["sample"], position, settings["levels"])
     gate.granules()

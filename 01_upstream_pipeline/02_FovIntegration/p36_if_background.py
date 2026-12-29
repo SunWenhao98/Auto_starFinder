@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fcntl
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import tifffile
@@ -58,8 +60,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--slice_index", type=int, default=23, help="z slice to stitch, counted from 1")
     parser.add_argument("--margin_px", type=int, default=512, help="margin taken from the neighbouring fields")
     parser.add_argument("--pixel_size_um", type=float, default=0.142)
-    parser.add_argument("--settings_json", type=Path, help="settings file to use instead of the one of the sample")
-    parser.add_argument("--recalibrate", action="store_true", help="measure the settings even if there is a file")
+    parser.add_argument("--settings_json", type=Path, help="read-only settings for this sample")
+    parser.add_argument("--recalibrate", action="store_true", help="ignore input settings and calibrate in a new output folder")
     parser.add_argument(
         "--positions", type=int, nargs="+", help="only these fields, no mosaics (to look at a sample first)"
     )
@@ -84,7 +86,7 @@ def field_memory(slices: int, margin: int) -> float:
 
 def worker(script: str, *words: object, log: Path, env: dict[str, str]) -> bool:
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("w", encoding="utf-8") as handle:
+    with log.open("a", encoding="utf-8") as handle:
         command = [sys.executable, "-u", str(HERE / script), *map(str, words)]
         return subprocess.run(command, env=env, stdout=handle, stderr=subprocess.STDOUT).returncode == 0
 
@@ -172,7 +174,7 @@ def make_settings(run: dict, slices: int, env: dict[str, str], cpus: int, room: 
 
     def step(part: str) -> None:
         if not worker(
-            "calibrate.py", part, log=logs / f"settings_{part}.log", env=env | {"IFBG_PROCESSES": str(cpus // 4)}
+            "calibrate.py", part, log=logs / f"settings_{part}.log", env=env | {"IFBG_PROCESSES": str(max(1, cpus // 4))}
         ):
             raise RuntimeError(f"settings, part {part} failed, see {logs / f'settings_{part}.log'}")
 
@@ -219,9 +221,29 @@ def make_mosaics(run: dict, env: dict[str, str], cpus: int) -> None:
     def one(job: object, threads: int) -> bool:
         return worker("mosaic.py", *job, log=output / "logs" / f"mosaic_{'_'.join(job)}.log", env=env)
 
-    failed = side_by_side("mosaic", [(m, p) for m in MARKERS for p in ("mip", "z")], 6, one, cpus)
+    jobs = []
+    for marker in MARKERS:
+        for projection, suffix in (("mip", ""), ("z", f"_z{run['slice_index']:03d}")):
+            name = f"{run['output_prefix']}_{marker}_nobg{suffix}_2d"
+            image = output / f"{name}.ome.tif"
+            summary = output / f"{name}.json"
+            if not os.path.lexists(image) and not os.path.lexists(summary):
+                jobs.append((marker, projection))
+            elif not (image.is_file() and image.stat().st_size and summary.is_file() and summary.stat().st_size):
+                raise FileExistsError(f"Incomplete mosaic pair for {name}; preserve it and choose a new output folder")
+    if not jobs:
+        say("mosaics already complete")
+        return
+    failed = side_by_side("mosaic", jobs, len(jobs), one, cpus)
     if failed:
         raise RuntimeError(f"mosaics without result: {failed}, see {output / 'logs'}")
+
+
+def read_settings(path: Path, sample: str) -> dict:
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    if settings["sample"] != sample:
+        raise ValueError(f"Settings in {path} belong to {settings['sample']}, expected {sample}")
+    return settings
 
 
 def main() -> None:
@@ -229,9 +251,8 @@ def main() -> None:
     work, output = args.work_dir.resolve(), args.output_dir.resolve()
     results = work / args.stitch_result_dirname
     own = HERE / "settings" / f"{args.sample}.json"
-    settings = args.settings_json or (
-        own if own.exists() and not args.recalibrate else output / f"{args.sample}_settings.json"
-    )
+    measure = args.recalibrate or (args.settings_json is None and not own.exists())
+    settings = output / f"{args.sample}_settings.json" if measure else (args.settings_json or own).resolve()
     run = {
         "sample": args.sample,
         "raw_prefix": f"{work}/{args.channel_dir_prefix}",
@@ -248,11 +269,33 @@ def main() -> None:
         "pixel_size_um": args.pixel_size_um,
         "settings_json": str(settings),
     }
+    if not measure:
+        run["settings"] = read_settings(settings, args.sample)
+
     output.mkdir(parents=True, exist_ok=True)
     run_file = output / "run.json"
-    if run_file.exists() and json.loads(run_file.read_text(encoding="utf-8")) != run:
-        raise ValueError(f"{output} holds a run with other options (run.json); choose a new output folder")
-    run_file.write_text(json.dumps(run, indent=1), encoding="utf-8")
+    resume = run_file.exists()
+    if not resume and any(output.iterdir()):
+        raise FileExistsError(f"Nonempty output folder without run.json: {output}")
+    # A partial run and a full run must never write the same fields concurrently.
+    with run_file.open("r+" if resume else "x+", encoding="utf-8") as record:
+        fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if resume:
+            previous = json.load(record)
+            if measure and "settings" in previous:
+                run["settings"] = read_settings(settings, args.sample)
+            if previous != run:
+                raise ValueError(f"{output} holds other options or settings; choose a new output folder")
+        else:
+            json.dump(run, record, indent=1)
+            record.flush()
+        process_sample(args, run, record)
+
+
+def process_sample(args: argparse.Namespace, run: dict, record) -> None:
+    output = Path(run["output_dir"])
+    settings = Path(run["settings_json"])
+    run_file = output / "run.json"
     env = {**os.environ, "IFBG_RUN_FILE": str(run_file)}
     env |= {name: "1" for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
 
@@ -297,29 +340,35 @@ def main() -> None:
         run["flat_field_border_px"],
     )
 
-    copy = MEMORY / f"if_background_{os.environ.get('SLURM_JOB_ID', os.getpid())}"
-
-    def stop(*_: object) -> None:  # the copy must not stay in the memory of the node
-        shutil.rmtree(copy, ignore_errors=True)
-        os._exit(143)
+    def stop(*_: object) -> None:
+        raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, stop)
-    try:
-        if todo or not settings.exists():
-            raw = sum(path.stat().st_size for path, _ in files) / 1e9
-            room, enough = memory - raw - 5, 2 * field_memory(slices, args.margin_px)
-            if args.positions:
-                room = memory - 5
-            elif room >= enough and MEMORY.is_dir() and shutil.disk_usage(MEMORY).free / 1e9 > raw + 5:
-                env["IFBG_RAW_PREFIX"] = copy_raw(files, copy)
-            else:
-                say(f"no room for the raw images ({raw:.0f} GB) in memory, they are read from the shared disk")
-                room = memory - 5
-            if not settings.exists():
-                make_settings(run, slices, env, cpus, room)
+    if todo or "settings" not in run:
+        raw = sum(path.stat().st_size for path, _ in files) / 1e9
+        room = memory - 5
+        copy = None
+        try:
+            if not args.positions:
+                enough = 2 * field_memory(slices, args.margin_px)
+                if room - raw >= enough and MEMORY.is_dir() and shutil.disk_usage(MEMORY).free / 1e9 > raw + 5:
+                    copy = TemporaryDirectory(dir=MEMORY, prefix="if_background_")
+                    env["IFBG_RAW_PREFIX"] = copy_raw(files, Path(copy.name))
+                    room -= raw
+                else:
+                    say(f"no room for the raw images ({raw:.0f} GB) in memory, they are read from the shared disk")
+            if "settings" not in run:
+                if not settings.exists():
+                    make_settings(run, slices, env, cpus, room)
+                run["settings"] = read_settings(settings, args.sample)
+                record.seek(0)
+                json.dump(run, record, indent=1)
+                record.truncate()
+                record.flush()
             make_fields(run, chosen, slices, env, cpus, room)
-    finally:
-        shutil.rmtree(copy, ignore_errors=True)
+        finally:
+            if copy is not None:
+                copy.cleanup()
     if not args.positions:
         make_mosaics(run, env, cpus)
     say("finished:", output)
